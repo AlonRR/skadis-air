@@ -129,11 +129,43 @@ if has '^[[:space:]]*(co-authored-by|claude-session|assisted-by|generated-by)[[:
   die "remove the attribution trailer. Commit messages carry NO attribution --
     disclosure belongs in the PR body and the README, once, not on every commit."
 fi
+
+# ---------------------------------------------------------------------------
+# A feat or fix commit says what was run to show it works (D87 (a), 6 Dec 2026): a body
+# line that STARTS with `Verified:` and has text after it. `Verified: none, <why>` is
+# the honest way to say nothing could be run. Only these two types are asked; the
+# merges, reverts, fixup!/squash!/amend! and git's own messages left above, and the
+# other types never reach here or never match. The subject is not searched (a
+# `Verified:` inside it is not a body line) and $CLEAN has no comment lines or diff.
+# ---------------------------------------------------------------------------
+if printf '%s' "$SUBJECT" | grep -qE '^(feat|fix)(\([^)]*\))?!?:' &&
+  ! printf '%s\n' "$CLEAN" | sed '1d' | grep -qE '^Verified:[[:space:]]*[^[:space:]]'; then
+  die "a feat or fix commit needs a body line that starts with 'Verified:' --
+    say what ran and its denominator, or that nothing could be run. Either:
+    Verified: <what ran, with its denominator>
+    Verified: none, <why>"
+fi
 if has '🤖' ||
   has '^[[:space:]]*(🤖[[:space:]]*)?generated with \[' ||
   has '^[[:space:]]*drafted with the help of'; then
   die "remove the generated-with/drafted-with footer. See above -- PR body and
     README only."
+fi
+
+# ---------------------------------------------------------------------------
+# The per-repo slot. `git config hooks.extracommitmsg "<command>"` runs that command,
+# with the message file as its last argument, so a repo can add its own check (one
+# repo refuses a feat or fix commit without a test) and keep it across a redeploy of
+# this file. It is read from git config, never from the work tree: a repo's .git/config
+# does not travel with a clone, so a repo someone else made cannot plant a command, and
+# anything that can write .git/config can already point core.hooksPath anywhere.
+# Fail-closed: a set command that fails, or is not there, refuses the commit.
+# ---------------------------------------------------------------------------
+EXTRA=$(git config --get hooks.extracommitmsg 2> /dev/null) || EXTRA=
+if [ -n "$EXTRA" ]; then
+  if ! sh -c "$EXTRA \"\$1\"" commit-msg-extra "$MSG_FILE"; then
+    die "this repo's own check refused the message (git config hooks.extracommitmsg: $EXTRA)."
+  fi
 fi
 
 exit $rc

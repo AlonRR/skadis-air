@@ -95,19 +95,27 @@ name() { # name <expected-rc> <label> <author-name> [committer-name]
   fi
 }
 
+echo "commit-msg -- a feat or fix commit says what ran (the house hooks' D87 (a), 6 Dec 2026):"
+msg 1 "feat with no Verified: line" "feat(x): y" "" "a body with no verification line"
+msg 1 "fix with no body at all" "fix(x): y"
+msg 1 "Verified: with nothing after it" "fix(x): y" "" "Verified:"
+msg 0 "feat with a Verified: line" "feat(x): y" "" "Verified: 3 cases, 3 passed"
+msg 0 "fix that says nothing could run" "fix(x): y" "" "Verified: none, a fixture"
+msg 0 "docs needs no Verified: line" "docs(x): y"
+
 echo "commit-msg -- must PASS:"
 msg 0 "scoped subject" "docs(readme): record the sweep procedure"
 msg 0 "scoped test subject" "test(sync): cover the divergence case"
-msg 0 "breaking-change marker" "feat(api)!: drop the v1 endpoint"
+msg 0 "breaking-change marker" "feat(api)!: drop the v1 endpoint" "" "Verified: none, a fixture"
 msg 0 "merge commit           [OLD-BUG]" "Merge branch 'upstream/main'"
 msg 0 "revert commit          [OLD-BUG]" "Revert \"feat(x): y\""
 msg 0 "git stash message      [OLD-BUG]" "On main: pre-pull working tree"
 msg 0 "autosquash fixup" "fixup! feat(x): y"
-msg 0 "interop naming is legal" "feat(bus): deliver to Claude Code sessions" "" "Anthropic's CLI is the transport; an LLM agent is a peer."
+msg 0 "interop naming is legal" "feat(bus): deliver to Claude Code sessions" "" "Anthropic's CLI is the transport; an LLM agent is a peer." "Verified: none, a fixture"
 # Real bodies from real history. Every one of these was matched by the first draft of
 # this hook, which used unanchored substrings. Two of them are commits ABOUT the rule.
-msg 0 "prose: gcode generated with" "feat(slicer): bake temperatures in" "" "G-CODE IS GENERATED WITH THE TEMPERATURES BAKED IN rather than leaving four"
-msg 0 "prose: token generated with -s" "feat(ci): scope the token" "" "the token was generated with -s alon/data-pipeline-2026, so the scope is"
+msg 0 "prose: gcode generated with" "feat(slicer): bake temperatures in" "" "G-CODE IS GENERATED WITH THE TEMPERATURES BAKED IN rather than leaving four" "Verified: none, a fixture"
+msg 0 "prose: token generated with -s" "feat(ci): scope the token" "" "the token was generated with -s alon/data-pipeline-2026, so the scope is" "Verified: none, a fixture"
 msg 0 "prose: quoting the ban itself" "docs(rules): scope the relaxation" "" 'ends by restating that attribution, Co-Authored-By trailers, session links,' '"Generated with ..." footers and "AI" as a label all stay out.'
 msg 0 "prose: naming the false positive" "docs(audit): classify the hits" "" '"generated with" is prose about G-code, mcu-workflow$(printf "\x27")s Co-Authored-By hit is a'
 
@@ -212,7 +220,7 @@ git -C "$E" config user.name "$ID_NAME"
 git -C "$E" config user.email "$ID_EMAIL"
 echo base > "$E/f.txt"
 git -C "$E" add f.txt
-git -C "$E" commit -q -m 'feat(x): base' > /dev/null 2>&1
+git -C "$E" commit -q -m 'feat(x): base' -m 'Verified: none, a fixture' > /dev/null 2>&1
 base=$(git -C "$E" rev-list --count HEAD 2> /dev/null || echo 0)
 if [ "$base" = 1 ]; then
   pass=$((pass + 1))
@@ -225,7 +233,7 @@ fi
 git -C "$E" config user.email "someone.personal@example.com"
 echo more > "$E/g.txt"
 git -C "$E" add g.txt
-(cd "$E" && git commit -m 'feat(x): wrong identity, piped' 2>&1 | head -1) > /dev/null 2>&1
+(cd "$E" && git commit -m 'feat(x): wrong identity, piped' -m 'Verified: none, a fixture' 2>&1 | head -1) > /dev/null 2>&1
 n=$(git -C "$E" rev-list --count HEAD)
 if [ "$n" = 1 ]; then
   pass=$((pass + 1))
@@ -240,7 +248,7 @@ git -C "$E" config user.email "$ID_EMAIL"
 git -C "$E" config user.name "Some Persson"
 echo name > "$E/n.txt"
 git -C "$E" add n.txt
-(cd "$E" && git commit -m 'feat(x): right address, wrong name, piped' 2>&1 | head -1) > /dev/null 2>&1
+(cd "$E" && git commit -m 'feat(x): right address, wrong name, piped' -m 'Verified: none, a fixture' 2>&1 | head -1) > /dev/null 2>&1
 n=$(git -C "$E" rev-list --count HEAD)
 if [ "$n" = 1 ]; then
   pass=$((pass + 1))

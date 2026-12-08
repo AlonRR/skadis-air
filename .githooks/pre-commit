@@ -46,6 +46,24 @@
 #   trap '' PIPE  - a closed pipe returns EPIPE instead of killing the shell
 #   no `set -e`   - a failed diagnostic write must never abort before `exit 1`
 # The regression is a test row in tests/test-hooks.sh.
+#
+# THE PER-REPO SLOT. `git config hooks.extraprecommit "<command>"` names a check of the
+# repo's own (a type check, a lint pass), run through `sh -c` FROM THE REPO ROOT
+# (`git rev-parse --show-toplevel`, whatever folder the commit was made from), AFTER the
+# identity checks: those decide first, and a commit they refuse never starts the command.
+# A non-zero exit refuses the commit with a message naming the setting and the command.
+# Unset or empty: nothing changes. It sits beside `hooks.extracommitmsg` in the commit-msg
+# hook, with the same rules:
+#   git config hooks.extraprecommit 'uv run --locked --project train python scripts/check_types.py'
+#   - FAIL-CLOSED. A command that fails, or is not there (exit 127), or whose repo root
+#     cannot be found, refuses the commit. A guard that waves a commit through when it
+#     cannot run looks exactly like one that works.
+#   - THE VERDICT IS THE EXIT CODE, NEVER THE OUTPUT. The command's output goes straight
+#     to the terminal: it is not piped, captured or filtered, so nothing in this hook can
+#     mask its exit (the rule of the paragraph above). The command inherits `trap '' PIPE`,
+#     so a closed output pipe gives it EPIPE, not a death by signal.
+#   - It is read from git config, never from the work tree: a repo's .git/config does not
+#     travel with a clone, so a repo someone else made cannot plant a command here.
 trap '' PIPE
 set -uo pipefail
 EXPECT=$(git config --get hooks.expectEmail 2> /dev/null || true)
@@ -104,4 +122,17 @@ if [ "$fail" -eq 1 ]; then
     echo "Committer is set independently by rebase and amend - check both."
   } >&2 2> /dev/null || true
   exit 1
+fi
+
+# The per-repo slot (see the header). Last, so the built-in checks above decide first.
+EXTRA=$(git config --get hooks.extraprecommit 2> /dev/null) || EXTRA=
+if [ -n "$EXTRA" ]; then
+  ROOT=$(git rev-parse --show-toplevel 2> /dev/null) || ROOT=
+  if [ -z "$ROOT" ] || ! (cd "$ROOT" && sh -c "$EXTRA"); then
+    {
+      echo "REFUSING COMMIT: this repo's own check failed (git config hooks.extraprecommit: $EXTRA)"
+      echo "  It runs from the repo root; run it there to see why."
+    } >&2 2> /dev/null || true
+    exit 1
+  fi
 fi
