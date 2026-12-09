@@ -123,6 +123,17 @@ describe('slotPlaces', () => {
   });
 });
 
+/** How many slots of the grid lie whole on a board's extent: the 5 x 15 mm slot, all of it, inside. */
+function wholeSlotsOn(columns: number, rows: number, e: ReturnType<typeof boardExtent>) {
+  let whole = 0;
+  for (let x = -40; x <= 40 * columns + 40; x += 20) {
+    for (let y = -40; y <= 40 * rows + 40; y += 20) {
+      if (onSkadisGrid(x, y) && x - 2.5 > e.x0 && x + 2.5 < e.x1 && y - 7.5 > e.y0 && y + 7.5 < e.y1) whole++;
+    }
+  }
+  return whole;
+}
+
 // Open sides between the slots (D282, D288 a): an open side moves 10 mm right of or above the grid line it ran
 // through, so its seam falls midway between two columns of slots, or across the web between two slots' ends; a
 // closed side stays. Every slot the board holds is then whole.
@@ -154,35 +165,30 @@ describe('between the slots (D282, D288)', () => {
   });
 
   it('holds only whole slots, each inside the board, as many as the tiles are worth, for all 16 side choices', () => {
-    for (const sides of everySides) {
-      for (const [columns, rows] of [
-        [1, 1],
-        [3, 2],
-        [4, 5],
-      ] as const) {
-        const places = slotPlaces(columns, rows, sides, 'between');
-        const e = boardExtent(columns, rows, sides, 'between');
-        for (const p of places) {
-          expect(p.part).toBe('whole');
-          expect(onSkadisGrid(p.xMm, p.yMm)).toBe(true);
-          // the 5 x 15 mm slot, all of it, on the board
-          expect(p.xMm - 2.5).toBeGreaterThan(e.x0);
-          expect(p.xMm + 2.5).toBeLessThan(e.x1);
-          expect(p.yMm - 7.5).toBeGreaterThan(e.y0);
-          expect(p.yMm + 7.5).toBeLessThan(e.y1);
-        }
-        // and every slot of the grid that lies whole on the board is there
-        let whole = 0;
-        for (let x = -40; x <= 40 * columns + 40; x += 20) {
-          for (let y = -40; y <= 40 * rows + 40; y += 20) {
-            if (onSkadisGrid(x, y) && x - 2.5 > e.x0 && x + 2.5 < e.x1 && y - 7.5 > e.y0 && y + 7.5 < e.y1) whole++;
-          }
-        }
-        expect(places).toHaveLength(whole);
-        // a closed side leaves out what it cut, as through the slots: the same worth where every side is closed
-        if (Object.values(sides).every((s) => s === 'closed')) {
-          expect(slotsWorth(places)).toBe(slotsWorth(slotPlaces(columns, rows, sides)));
-        }
+    const sizes = [
+      [1, 1],
+      [3, 2],
+      [4, 5],
+    ] as const;
+    for (const [columns, rows, sides] of everySides.flatMap((choice) =>
+      sizes.map(([c, r]) => [c, r, choice] as const),
+    )) {
+      const places = slotPlaces(columns, rows, sides, 'between');
+      const e = boardExtent(columns, rows, sides, 'between');
+      for (const p of places) {
+        expect(p.part).toBe('whole');
+        expect(onSkadisGrid(p.xMm, p.yMm)).toBe(true);
+        // the 5 x 15 mm slot, all of it, on the board
+        expect(p.xMm - 2.5).toBeGreaterThan(e.x0);
+        expect(p.xMm + 2.5).toBeLessThan(e.x1);
+        expect(p.yMm - 7.5).toBeGreaterThan(e.y0);
+        expect(p.yMm + 7.5).toBeLessThan(e.y1);
+      }
+      // and every slot of the grid that lies whole on the board is there
+      expect(places).toHaveLength(wholeSlotsOn(columns, rows, e));
+      // a closed side leaves out what it cut, as through the slots: the same worth where every side is closed
+      if (Object.values(sides).every((s) => s === 'closed')) {
+        expect(slotsWorth(places)).toBe(slotsWorth(slotPlaces(columns, rows, sides)));
       }
     }
   });
