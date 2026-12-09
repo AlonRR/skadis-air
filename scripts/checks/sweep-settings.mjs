@@ -185,123 +185,158 @@ function pageOrder(type, given) {
 
 // ---- the form pass ----------------------------------------------------------------------------------------------
 
+/** What the page shows of a type, for the text file the reviewer reads. */
+function typeSummary(type) {
+  return {
+    id: type.id,
+    name: type.name,
+    group: groupOf(type),
+    testPrint: type.testPrint ?? false,
+    description: type.description,
+    settings: type.settings.map((s) => ({
+      key: s.key,
+      kind: s.kind,
+      label: s.label,
+      help: s.help,
+      advanced: s.advanced ?? false,
+      conditional: s.appliesWhen !== undefined,
+      ...(s.kind === 'choice' ? { options: s.options.map((o) => ({ value: o.value, label: o.label })) } : {}),
+      ...(s.kind === 'number' ? { unit: s.unit, min: s.min, max: s.max, step: s.step, default: s.default } : {}),
+    })),
+  };
+}
+
+/** The starting values read, and none of them ruled out. */
+function checkDefaults(type, add) {
+  const defaults = defaultValues(type.settings);
+  const read = readValues(type.settings, defaults);
+  if (!read.ok) add({ rule: 'defaults-read', type: type.id, errors: read.errors });
+  const offAtStart = optionsOff(type.settings, defaults);
+  for (const s of type.settings)
+    if (s.kind === 'choice' && offAtStart[s.key]?.[s.default] !== undefined)
+      add({
+        rule: 'default-ruled-out',
+        type: type.id,
+        key: s.key,
+        value: s.default,
+        why: offAtStart[s.key][s.default],
+      });
+}
+
+/** A choice's variants: it alone, each number in turn at each of its edges, and every number away from its start. */
+function variantsOf(type, choice) {
+  const numbers = type.settings.filter((s) => s.kind === 'number');
+  // each number in turn at each of its edges, the rest at their starting values, besides the choices alone
+  const variants = [choice];
+  for (const n of numbers)
+    for (const v of levels(type, n, false)) if (v !== n.default) variants.push({ ...choice, [n.key]: v });
+  // every number away from its start at once, to meet the rules that hang on several (C627)
+  variants.push({ ...choice, ...Object.fromEntries(numbers.map((n) => [n.key, levels(type, n, false).at(-1)])) });
+  return variants;
+}
+
+/** The reasons an option is ruled out, and the fields left with no live option or one. */
+function checkChoices(type, given, choice, off, hidden, { add, text }) {
+  for (const s of type.settings) {
+    if (s.kind !== 'choice') continue;
+    for (const [value, why] of Object.entries(off[s.key] ?? {}))
+      (text.reasons[`${type.id}.${s.key}.${value}`] ??= new Set()).add(why);
+    if (hidden.includes(s.key)) continue;
+    const n = live(s, off).length;
+    if (n === 0) add({ rule: 'no-live-option', type: type.id, key: s.key, given });
+    else if (n === 1 && given === choice)
+      add({ rule: 'one-live-option', type: type.id, key: s.key, live: live(s, off)[0].value, given: choice });
+  }
+}
+
+/** The sentences the page shows beside the screw and the tape; a value the build refuses refuses them too. */
+function recordSentences(type, values, text) {
+  for (const group of ['screws', 'tape']) {
+    if (!type[group]) continue;
+    try {
+      (text[group][type.id] ??= new Set()).add(type[group](values));
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+    }
+  }
+}
+
+/** A setting the page hides changes nothing read. */
+function checkHidden(type, given, hidden, r, add) {
+  for (const key of hidden) {
+    const s = type.settings.find((x) => x.key === key);
+    const other = levels(type, s, false).find((v) => stable(v) !== stable(r.values[key]));
+    if (other === undefined) continue;
+    const r2 = readValues(type.settings, { ...given, [key]: other });
+    if (!r2.ok || stable(r2.values) !== stable(r.values))
+      add({ rule: 'hidden-changes-part', type: type.id, key, given });
+  }
+}
+
+/** One combination of values read every way the form reads them, its findings added and its file name noted. */
+function checkGiven(type, given, choice, ctx) {
+  const { add, text, labels } = ctx;
+  const off = optionsOff(type.settings, given);
+  const hidden = settingsNotApplying(type.settings, given);
+  const r = readValues(type.settings, given);
+  checkChoices(type, given, choice, off, hidden, ctx);
+  // the page's order and the library's read the same values
+  const p = pageOrder(type, given);
+  if (r.ok !== p.ok || (r.ok && stable(applying(type, r.values)) !== stable(applying(type, p.values))))
+    add({
+      rule: 'page-library-order',
+      type: type.id,
+      given,
+      library: r.ok ? r.values : r.errors,
+      page: p.ok ? p.values : p.errors,
+    });
+  if (!r.ok) {
+    // a refusal that names a field the page hides cannot be put right there
+    for (const e of r.errors)
+      if (hidden.includes(e.key)) add({ rule: 'refusal-on-hidden', type: type.id, given, error: e });
+    return;
+  }
+  recordSentences(type, r.values, text);
+  checkHidden(type, given, hidden, r, add);
+  const name = type.label(r.values);
+  const seen = labels.get(name) ?? new Map();
+  seen.set(stable(r.values), r.values);
+  labels.set(name, seen);
+}
+
+/** One file name for values read differently: the same part, or two parts under one name (the alias pass builds
+ * them), grouped by the settings that differ under one name, which the name leaves out. */
+function checkNames(type, labels, add) {
+  const unnamed = new Map();
+  for (const [name, seen] of labels) {
+    if (seen.size < 2) continue;
+    const all = [...seen.values()].map((v) => applying(type, v));
+    const keys = Object.keys(all[0]).filter((k) => all.some((v) => stable(v[k]) !== stable(all[0][k])));
+    const k = keys.sort().join(',');
+    const u = unnamed.get(k) ?? { names: 0, example: name };
+    u.names++;
+    unnamed.set(k, u);
+  }
+  for (const [keys, u] of unnamed)
+    add({ rule: 'left-out-of-name', type: type.id, key: keys, name: `${u.names} names, e.g. ${u.example}` });
+}
+
 function formPass() {
   const findings = [];
   const add = (f) => findings.push(f);
   const text = { types: [], reasons: {}, screws: {}, tape: {} };
   let combos = 0;
   for (const type of BOARD_TYPES) {
-    text.types.push({
-      id: type.id,
-      name: type.name,
-      group: groupOf(type),
-      testPrint: type.testPrint ?? false,
-      description: type.description,
-      settings: type.settings.map((s) => ({
-        key: s.key,
-        kind: s.kind,
-        label: s.label,
-        help: s.help,
-        advanced: s.advanced ?? false,
-        conditional: s.appliesWhen !== undefined,
-        ...(s.kind === 'choice' ? { options: s.options.map((o) => ({ value: o.value, label: o.label })) } : {}),
-        ...(s.kind === 'number' ? { unit: s.unit, min: s.min, max: s.max, step: s.step, default: s.default } : {}),
-      })),
-    });
-
-    // the starting values read, and none of them ruled out
-    const defaults = defaultValues(type.settings);
-    const read = readValues(type.settings, defaults);
-    if (!read.ok) add({ rule: 'defaults-read', type: type.id, errors: read.errors });
-    const offAtStart = optionsOff(type.settings, defaults);
-    for (const s of type.settings)
-      if (s.kind === 'choice' && offAtStart[s.key]?.[s.default] !== undefined)
-        add({
-          rule: 'default-ruled-out',
-          type: type.id,
-          key: s.key,
-          value: s.default,
-          why: offAtStart[s.key][s.default],
-        });
-
-    const labels = new Map(); // file name -> the values read that give it
-    const numbers = type.settings.filter((s) => s.kind === 'number');
+    text.types.push(typeSummary(type));
+    checkDefaults(type, add);
+    const ctx = { add, text, labels: new Map() }; // labels: file name -> the values read that give it
     for (const choice of everyChoice(type)) {
-      // each number in turn at each of its edges, the rest at their starting values, besides the choices alone
-      const variants = [choice];
-      for (const n of numbers)
-        for (const v of levels(type, n, false)) if (v !== n.default) variants.push({ ...choice, [n.key]: v });
-      // every number away from its start at once, to meet the rules that hang on several (C627)
-      variants.push({ ...choice, ...Object.fromEntries(numbers.map((n) => [n.key, levels(type, n, false).at(-1)])) });
-      for (const given of variants) {
+      for (const given of variantsOf(type, choice)) {
         combos++;
-        const off = optionsOff(type.settings, given);
-        const hidden = settingsNotApplying(type.settings, given);
-        const r = readValues(type.settings, given);
-        for (const s of type.settings) {
-          if (s.kind !== 'choice') continue;
-          for (const [value, why] of Object.entries(off[s.key] ?? {}))
-            (text.reasons[`${type.id}.${s.key}.${value}`] ??= new Set()).add(why);
-          if (hidden.includes(s.key)) continue;
-          const n = live(s, off).length;
-          if (n === 0) add({ rule: 'no-live-option', type: type.id, key: s.key, given });
-          else if (n === 1 && given === choice)
-            add({ rule: 'one-live-option', type: type.id, key: s.key, live: live(s, off)[0].value, given: choice });
-        }
-        // the page's order and the library's read the same values
-        const p = pageOrder(type, given);
-        if (r.ok !== p.ok || (r.ok && stable(applying(type, r.values)) !== stable(applying(type, p.values))))
-          add({
-            rule: 'page-library-order',
-            type: type.id,
-            given,
-            library: r.ok ? r.values : r.errors,
-            page: p.ok ? p.values : p.errors,
-          });
-        if (!r.ok) {
-          // a refusal that names a field the page hides cannot be put right there
-          for (const e of r.errors)
-            if (hidden.includes(e.key)) add({ rule: 'refusal-on-hidden', type: type.id, given, error: e });
-          continue;
-        }
-        // the sentences the page shows beside the screw and the tape; a value the build refuses refuses them too
-        for (const group of ['screws', 'tape']) {
-          if (!type[group]) continue;
-          try {
-            (text[group][type.id] ??= new Set()).add(type[group](r.values));
-          } catch (error) {
-            if (!(error instanceof RangeError)) throw error;
-          }
-        }
-        // a setting the page hides changes nothing read
-        for (const key of hidden) {
-          const s = type.settings.find((x) => x.key === key);
-          const other = levels(type, s, false).find((v) => stable(v) !== stable(r.values[key]));
-          if (other === undefined) continue;
-          const r2 = readValues(type.settings, { ...given, [key]: other });
-          if (!r2.ok || stable(r2.values) !== stable(r.values))
-            add({ rule: 'hidden-changes-part', type: type.id, key, given });
-        }
-        const name = type.label(r.values);
-        const seen = labels.get(name) ?? new Map();
-        seen.set(stable(r.values), r.values);
-        labels.set(name, seen);
+        checkGiven(type, given, choice, ctx);
       }
     }
-    // one file name for values read differently: the same part, or two parts under one name (the alias pass builds them)
-    // grouped by the settings that differ under one name, which the name leaves out
-    const unnamed = new Map();
-    for (const [name, seen] of labels) {
-      if (seen.size < 2) continue;
-      const all = [...seen.values()].map((v) => applying(type, v));
-      const keys = Object.keys(all[0]).filter((k) => all.some((v) => stable(v[k]) !== stable(all[0][k])));
-      const k = keys.sort().join(',');
-      const u = unnamed.get(k) ?? { names: 0, example: name };
-      u.names++;
-      unnamed.set(k, u);
-    }
-    for (const [keys, u] of unnamed)
-      add({ rule: 'left-out-of-name', type: type.id, key: keys, name: `${u.names} names, e.g. ${u.example}` });
+    checkNames(type, ctx.labels, add);
   }
   for (const group of ['reasons', 'screws', 'tape'])
     text[group] = Object.fromEntries(Object.entries(text[group]).map(([k, v]) => [k, [...v].filter(Boolean)]));
