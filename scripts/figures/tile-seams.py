@@ -79,41 +79,52 @@ def grid_range(a, b):
     return range(math.floor(a / 20) * 20, math.ceil(b / 20) * 20 + 1, 20)
 
 
+def tile_fill(how):
+    return TILE if how == "same" else TURNED if how == "turned" else MIRRORED
+
+
+def slot_left_out(x, y, edges, outer_open):
+    """True when the slot at (x, y) lies on a closed side of the wall: it is left out."""
+    for side, at in edges.items():
+        on_this = (x == at) if side in ("left", "right") else (y == at)
+        if on_this and side not in outer_open:
+            return True
+    return False
+
+
+def slot_cut_by(x, y, edges, tiles, wall_w, wall_h):
+    """What cuts the slot at (x, y) off its centre: the wall's edges and the tiles' inner seams."""
+    crossing = [s for s, at in edges.items()
+                if (s in ("left", "right") and abs(x - at) < 2.5 and x != at)
+                or (s in ("bottom", "top") and abs(y - at) < 7.5 and y != at)]
+    for x0, y0, w, h, _, _ in tiles:                   # inner seams must run through slot centres too
+        for at in (x0, x0 + w):
+            if 0 < at < wall_w and abs(x - at) < 2.5 and x != at and y0 - 7.5 < y < y0 + h + 7.5:
+                crossing.append(f"seam x={at}")
+        for at in (y0, y0 + h):
+            if 0 < at < wall_h and abs(y - at) < 7.5 and y != at and x0 - 2.5 < x < x0 + w + 2.5:
+                crossing.append(f"seam y={at}")
+    return crossing
+
+
 def draw_cut_wall(d, ox, oy, wall_w, wall_h, tiles, outer_open, background):
     """The chosen design (D15): tiles cut through slot columns and rows. A slot whose centre lies on an open
     edge is cut in half; on a closed edge it is left out. tiles: (x0, y0, w, h, how, label); outer_open: the
     wall's open sides among {"left", "right", "bottom", "top"}. Raises on a slot cut anywhere but its centre."""
     for x0, y0, w, h, how, _ in tiles:
         X0, Y0 = ox + x0 * K, oy + (wall_h - y0 - h) * K
-        fill = TILE if how == "same" else TURNED if how == "turned" else MIRRORED
-        d.rectangle([X0, Y0, X0 + w * K, Y0 + h * K], fill=fill)
+        d.rectangle([X0, Y0, X0 + w * K, Y0 + h * K], fill=tile_fill(how))
     edges = {"left": 0, "right": wall_w, "bottom": 0, "top": wall_h}
     for x in grid_range(-20, wall_w + 20):
         for y in grid_range(-20, wall_h + 20):
-            if not on_grid(x, y, 0):
-                continue
             touches = -2.5 < x < wall_w + 2.5 and -7.5 < y < wall_h + 7.5
-            if not touches:
+            if not (on_grid(x, y, 0) and touches) or slot_left_out(x, y, edges, outer_open):
                 continue
-            for side, at in edges.items():
-                on_this = (x == at) if side in ("left", "right") else (y == at)
-                if on_this and side not in outer_open:
-                    break                                  # a closed side: the slot is left out
-            else:
-                crossing = [s for s, at in edges.items()
-                            if (s in ("left", "right") and abs(x - at) < 2.5 and x != at)
-                            or (s in ("bottom", "top") and abs(y - at) < 7.5 and y != at)]
-                for x0, y0, w, h, _, _ in tiles:           # inner seams must run through slot centres too
-                    for at in (x0, x0 + w):
-                        if 0 < at < wall_w and abs(x - at) < 2.5 and x != at and y0 - 7.5 < y < y0 + h + 7.5:
-                            crossing.append(f"seam x={at}")
-                    for at in (y0, y0 + h):
-                        if 0 < at < wall_h and abs(y - at) < 7.5 and y != at and x0 - 2.5 < x < x0 + w + 2.5:
-                            crossing.append(f"seam y={at}")
-                if crossing:
-                    raise SystemExit(f"slot at ({x}, {y}) cut off its centre by {crossing}")
-                cx, cy = ox + x * K, oy + (wall_h - y) * K
-                d.rounded_rectangle([cx - 2.5 * K, cy - 7.5 * K, cx + 2.5 * K, cy + 7.5 * K], radius=2.5 * K, fill=SLOT)
+            crossing = slot_cut_by(x, y, edges, tiles, wall_w, wall_h)
+            if crossing:
+                raise SystemExit(f"slot at ({x}, {y}) cut off its centre by {crossing}")
+            cx, cy = ox + x * K, oy + (wall_h - y) * K
+            d.rounded_rectangle([cx - 2.5 * K, cy - 7.5 * K, cx + 2.5 * K, cy + 7.5 * K], radius=2.5 * K, fill=SLOT)
     # trim the half slots on the wall's open outer sides back to the wall
     X0, Y0, X1, Y1 = ox, oy, ox + wall_w * K, oy + wall_h * K
     m = 8 * K  # a half slot reaches 7.5 mm past an edge; no further, or it paints over a neighbouring drawing
