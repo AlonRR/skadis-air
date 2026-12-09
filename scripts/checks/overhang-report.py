@@ -17,6 +17,7 @@ for a script to read. The keyhole printability pass's tool (docs/research/2026-1
 tests/test-overhang-report.sh proves it counts what it should and nothing else.
 """
 
+import itertools
 import json
 import math
 import re
@@ -38,47 +39,76 @@ def steps(x0: float, y0: float, x1: float, y1: float):
         yield x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, length / n
 
 
+class _Reader:
+    """The printer's state as a G-code file is read: where the nozzle is, the extrusion mode and the last E."""
+
+    def __init__(self) -> None:
+        self.x: float | None = None
+        self.y: float | None = None
+        self.relative = False
+        self.last_e = 0.0
+
+    def setting(self, code: str) -> None:
+        """Take a line that sets the extrusion mode (M82, M83) or resets E (G92)."""
+        if code.startswith("M83"):
+            self.relative = True
+        elif code.startswith("M82"):
+            self.relative = False
+        elif code.startswith("G92"):
+            words = dict(WORD.findall(code))
+            if "E" in words:
+                self.last_e = float(words["E"])
+
+    def extrudes(self, words: dict) -> bool:
+        """Whether a move's E pushes filament out, keeping the last E in absolute mode."""
+        if "E" not in words:
+            return False
+        e = float(words["E"])
+        extruding = e > 0 if self.relative else e > self.last_e
+        if not self.relative:
+            self.last_e = e
+        return extruding
+
+    def move(self, code: str):
+        """A G0 or G1 line's move as (x0, y0, x1, y1) when it extrudes from a known point, else None."""
+        words = dict(WORD.findall(code))
+        nx = float(words["X"]) if "X" in words else self.x
+        ny = float(words["Y"]) if "Y" in words else self.y
+        extruding = self.extrudes(words)
+        x0, y0 = self.x, self.y
+        self.x, self.y = nx, ny
+        if extruding and None not in (x0, y0, nx, ny):
+            return x0, y0, nx, ny
+        return None
+
+
+def _lines(path: str):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        yield from f
+
+
 def layers(path: str):
     """Each layer's extruding moves, in order: (z, [(x0, y0, x1, y1, type), ...])."""
     z = None
     moves: list[tuple[float, float, float, float, str]] = []
     kind = ""
-    x = y = None
-    relative = False
-    last_e = 0.0
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if line.startswith(";Z:"):
-                if z is not None and moves:
-                    yield z, moves
-                z, moves = round(float(line[3:]), 3), []
-                continue
-            if line.startswith(";TYPE:"):
-                kind = line[6:].strip()
-                continue
-            code = line.split(";", 1)[0].strip()
-            if code.startswith("M83"):
-                relative = True
-            elif code.startswith("M82"):
-                relative = False
-            elif code.startswith("G92"):
-                words = dict(WORD.findall(code))
-                if "E" in words:
-                    last_e = float(words["E"])
-            if not (code.startswith("G1 ") or code.startswith("G0 ")):
-                continue
-            words = dict(WORD.findall(code))
-            nx = float(words["X"]) if "X" in words else x
-            ny = float(words["Y"]) if "Y" in words else y
-            extruding = False
-            if "E" in words:
-                e = float(words["E"])
-                extruding = e > 0 if relative else e > last_e
-                if not relative:
-                    last_e = e
-            if extruding and z is not None and None not in (x, y, nx, ny):
-                moves.append((x, y, nx, ny, kind))
-            x, y = nx, ny
+    reader = _Reader()
+    for line in _lines(path):
+        if line.startswith(";Z:"):
+            if z is not None and moves:
+                yield z, moves
+            z, moves = round(float(line[3:]), 3), []
+            continue
+        if line.startswith(";TYPE:"):
+            kind = line[6:].strip()
+            continue
+        code = line.split(";", 1)[0].strip()
+        reader.setting(code)
+        if not (code.startswith("G1 ") or code.startswith("G0 ")):
+            continue
+        seg = reader.move(code)
+        if seg and z is not None:
+            moves.append((*seg, kind))
     if z is not None and moves:
         yield z, moves
 
@@ -98,13 +128,30 @@ class Below:
         reach = math.ceil(near / CELL_MM)
         cx, cy = math.floor(px / CELL_MM), math.floor(py / CELL_MM)
         best, what = near * near, "air"
-        for i in range(cx - reach, cx + reach + 1):
-            for j in range(cy - reach, cy + reach + 1):
-                for qx, qy, kind in self.cells.get((i, j), ()):
-                    d = (qx - px) ** 2 + (qy - py) ** 2
-                    if d <= best:
-                        best, what = d, kind
+        cells = itertools.product(range(cx - reach, cx + reach + 1), range(cy - reach, cy + reach + 1))
+        for cell in cells:
+            for qx, qy, kind in self.cells.get(cell, ()):
+                d = (qx - px) ** 2 + (qy - py) ** 2
+                if d <= best:
+                    best, what = d, kind
         return what
+
+
+def layer_row(z: float, watched: list, below: "Below | None", near: float) -> dict:
+    """One layer's watched lengths, each split by what lies nearest under it."""
+    row: dict = {"z": z}
+    for key in WATCH.values():
+        row[f"{key}_mm"] = 0.0
+        row[f"{key}_below"] = defaultdict(float)
+    for x0, y0, x1, y1, kind in watched:
+        key = WATCH[kind]
+        for px, py, step in steps(x0, y0, x1, y1):
+            row[f"{key}_mm"] += step
+            row[f"{key}_below"][below.nearest(px, py, near) if below else "air"] += step
+    for key in WATCH.values():
+        row[f"{key}_mm"] = round(row[f"{key}_mm"], 2)
+        row[f"{key}_below"] = {k: round(v, 2) for k, v in sorted(row[f"{key}_below"].items())}
+    return row
 
 
 def report(path: str, near: float) -> dict:
@@ -113,19 +160,7 @@ def report(path: str, near: float) -> dict:
     for z, moves in layers(path):
         watched = [m for m in moves if m[4] in WATCH]
         if watched:
-            row = {"z": z}
-            for key in WATCH.values():
-                row[f"{key}_mm"] = 0.0
-                row[f"{key}_below"] = defaultdict(float)
-            for x0, y0, x1, y1, kind in watched:
-                key = WATCH[kind]
-                for px, py, step in steps(x0, y0, x1, y1):
-                    row[f"{key}_mm"] += step
-                    row[f"{key}_below"][below.nearest(px, py, near) if below else "air"] += step
-            for key in WATCH.values():
-                row[f"{key}_mm"] = round(row[f"{key}_mm"], 2)
-                row[f"{key}_below"] = {k: round(v, 2) for k, v in sorted(row[f"{key}_below"].items())}
-            out.append(row)
+            out.append(layer_row(z, watched, below, near))
         below = Below(moves)
     totals = {f"{key}_mm": round(sum(r[f"{key}_mm"] for r in out), 2) for key in WATCH.values()}
     return {"file": path, "near_mm": near, "layers": out, "totals": totals}
