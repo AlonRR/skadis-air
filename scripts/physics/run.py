@@ -498,18 +498,26 @@ def not_converged(version: str, part: str, case_id: str) -> bool | None:
     return None if r is None or r["dvm"] is None else r["dvm"] >= STRESS_TOL
 
 
+def level_one_row(version: str, part: str, case_id: str) -> dict | None:
+    """The last level 1 result recorded for a case, or None."""
+    if not RESULTS.exists():
+        return None
+    one = None
+    for line in RESULTS.read_text().splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if (r["version"], r["part"], r["case"], r["level"]) == (version, part, case_id, 1):
+            one = r
+    return one
+
+
 def estimate(version: str, part: str, case_id: str, level: int) -> float | None:
     """A run's likely length in seconds, from its level 1 twin's. Measured on the first 13 pairs (23 Oct 2026): level 2
     has 1.4 to 1.65 times a lattice's unknowns and 1.72 times a solid board's, and took 1.6 to 2.3 times as long where
     PARDISO factors it; past that (a solid board's past 2.2 million unknowns) conjugate gradients take about 0.26 ms an
     unknown (the solid 160 mm board's level 2, 2.5 million unknowns in 478 s)."""
-    one = None
-    if RESULTS.exists():
-        for line in RESULTS.read_text().splitlines():
-            if line.strip():
-                r = json.loads(line)
-                if (r["version"], r["part"], r["case"], r["level"]) == (version, part, case_id, 1):
-                    one = r
+    one = level_one_row(version, part, case_id)
     if one is None:
         return None
     took = sum(one["times"].values()) + 20  # and the process's start
@@ -521,6 +529,111 @@ def estimate(version: str, part: str, case_id: str, level: int) -> float | None:
     dofs = (1.75 if solid else 1.65) * one["dofs"]
     limit = SOLID_DIRECT_MAX if solid else LATTICE_DIRECT_MAX
     return 2.6e-4 * dofs + 0.5 * took if dofs > limit else 2.3 * took
+
+
+def build_todo(args: argparse.Namespace) -> list:
+    """The runs still to do, in order: by version, part, case and level, then sorted by --order."""
+    versions = args.versions.split(",") if args.versions else sorted(d.name for d in PARTS.iterdir() if d.is_dir())
+    levels = [int(x) for x in args.levels.split(",")]
+    done = done_keys()
+    done_keys_only = set(done)
+    if FAILURES.exists() and not args.retry_failed:
+        for line in FAILURES.read_text().splitlines():
+            if line.strip():
+                f = json.loads(line)
+                done.add((f["version"], f["part"], f["case"], f["level"]))
+    todo = []
+    for v in versions:
+        for part in json.loads((PARTS / v / "index.json").read_text()):
+            if args.only and args.only not in part:
+                continue
+            todo += part_runs(args, v, part, levels, done, done_keys_only)
+    if args.order:
+        pieces = args.order.split(",")
+        todo.sort(key=lambda item: next((i for i, k in enumerate(pieces) if k in item[1]), len(pieces)))
+    return todo
+
+
+def part_runs(args: argparse.Namespace, v: str, part: str, levels: list, done: set, done_keys_only: set) -> list:
+    """One part's runs not yet done, by case and level, the cases --cases names alone if it is given."""
+    runs = []
+    meta = json.loads((PARTS / v / f"{part}.json").read_text())
+    for case in meta["cases"]:
+        if args.cases and case["id"] not in args.cases.split(","):
+            continue
+        runs += case_runs(v, part, case["id"], levels, done, done_keys_only)
+    return runs
+
+
+def case_runs(v: str, part: str, case_id: str, levels: list, done: set, done_keys_only: set) -> list:
+    """One case's runs not yet done, by level."""
+    runs = []
+    for lv in levels:
+        if lv > 1 and single_level(part):
+            continue
+        # level 2 checks level 1's result: none, no check (the skeleton's wall, C346)
+        if lv > 1 and (v, part, case_id, lv - 1) not in done_keys_only:
+            continue
+        # level 3 only where level 1 to level 2 did not converge (C348)
+        if lv == 3 and not_converged(v, part, case_id) is not True:
+            continue
+        if (v, part, case_id, lv) not in done:
+            runs.append((v, part, case_id, lv))
+    return runs
+
+
+def result_line(stdout: str) -> dict | None:
+    """The run's result is its one JSON line; gmsh writes its own messages to the same stream, sometimes after it."""
+    for line in reversed(stdout.strip().splitlines()):
+        if not line.startswith("{"):
+            continue
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def record_failure(v: str, part: str, case: str, lv: int, why: str) -> None:
+    with FAILURES.open("a") as fh:
+        fh.write(json.dumps({"version": v, "part": part, "case": case, "level": lv, "error": why}) + "\n")
+
+
+def run_item(tag: str, item: tuple, args: argparse.Namespace, started: float, longest: float) -> tuple[str, float]:
+    """Run one item of the batch; its outcome, "left", "failed" or "done", and the seconds it took."""
+    v, part, case, lv = item
+    # a session's watch on a batch lasts 30 minutes: start no run that would likely outlast the budget, judged by
+    # its level 1 twin where there is one, and take the next that fits
+    guess = estimate(v, part, case, lv)
+    if args.budget and time.time() - started + (guess if guess else 1.5 * longest) > args.budget:
+        print(f"{tag} left for the next batch: {v} {part} {case} L{lv} (about {guess or 0:.0f} s)")
+        return "left", 0.0
+    t0 = time.time()
+    cap = args.budget - (time.time() - started) - 15 if args.budget else None
+    proc = run_capped([sys.executable, __file__, "--one", v, part, case, str(lv)], cap)
+    if proc is None:  # outlasted what was left of the window: recorded, so the next window does not repeat it
+        why = f"outlasted the window's {cap:.0f} s left; run it alone with --retry-failed"
+        record_failure(v, part, case, lv, why)
+        print(f"{tag} FAILED {v} {part} {case} L{lv}: {why}", flush=True)
+        return "failed", 0.0
+    if proc.returncode != 0:
+        why = proc.stderr.strip().splitlines()[-1:] or ["?"]
+        record_failure(v, part, case, lv, why[0])
+        print(f"{tag} FAILED {v} {part} {case} L{lv}: {proc.stderr.strip().splitlines()[-1:]}", flush=True)
+        return "failed", 0.0
+    r = result_line(proc.stdout)
+    if r is None or r.get("case") != case:
+        print(f"{tag} FAILED {v} {part} {case} L{lv}: no result line", flush=True)
+        return "failed", 0.0
+    with RESULTS.open("a") as fh:
+        fh.write(json.dumps(r) + "\n")
+    print(
+        f"{tag} {v} {part} {case} L{lv}: {r['tets']} tets, vol {100 * r['volumeErr']:+.2f} %, "
+        f"vm {r['vm']['value']:.2f} MPa at {r['vm']['at']}, u {r['umax']['value']:.4f} mm, "
+        f"{time.time() - t0:.0f} s",
+        flush=True,
+    )
+    return "done", time.time() - t0
 
 
 def main() -> int:
@@ -546,91 +659,15 @@ def main() -> int:
         return 0
     if args.resave:
         return resave(*args.resave[:3], int(args.resave[3]))
-    versions = args.versions.split(",") if args.versions else sorted(d.name for d in PARTS.iterdir() if d.is_dir())
-    levels = [int(x) for x in args.levels.split(",")]
-    done = done_keys()
-    done_keys_only = set(done)
-    if FAILURES.exists() and not args.retry_failed:
-        for line in FAILURES.read_text().splitlines():
-            if line.strip():
-                f = json.loads(line)
-                done.add((f["version"], f["part"], f["case"], f["level"]))
-    todo = []
-    for v in versions:
-        for part in json.loads((PARTS / v / "index.json").read_text()):
-            if args.only and args.only not in part:
-                continue
-            meta = json.loads((PARTS / v / f"{part}.json").read_text())
-            for case in meta["cases"]:
-                if args.cases and case["id"] not in args.cases.split(","):
-                    continue
-                for lv in levels:
-                    if lv > 1 and single_level(part):
-                        continue
-                    # level 2 checks level 1's result: none, no check (the skeleton's wall, C346)
-                    if lv > 1 and (v, part, case["id"], lv - 1) not in done_keys_only:
-                        continue
-                    # level 3 only where level 1 to level 2 did not converge (C348)
-                    if lv == 3 and not_converged(v, part, case["id"]) is not True:
-                        continue
-                    if (v, part, case["id"], lv) not in done:
-                        todo.append((v, part, case["id"], lv))
-    if args.order:
-        pieces = args.order.split(",")
-        todo.sort(key=lambda item: next((i for i, k in enumerate(pieces) if k in item[1]), len(pieces)))
+    todo = build_todo(args)
     print(f"{len(todo)} runs to do", flush=True)
     failed = 0
     started, longest, left = time.time(), 0.0, 0
-    for i, (v, part, case, lv) in enumerate(todo, 1):
-        # a session's watch on a batch lasts 30 minutes: start no run that would likely outlast the budget, judged by
-        # its level 1 twin where there is one, and take the next that fits
-        guess = estimate(v, part, case, lv)
-        if args.budget and time.time() - started + (guess if guess else 1.5 * longest) > args.budget:
-            left += 1
-            print(f"[{i}/{len(todo)}] left for the next batch: {v} {part} {case} L{lv} (about {guess or 0:.0f} s)")
-            continue
-        t0 = time.time()
-        cap = args.budget - (time.time() - started) - 15 if args.budget else None
-        proc = run_capped([sys.executable, __file__, "--one", v, part, case, str(lv)], cap)
-        if proc is None:  # outlasted what was left of the window: recorded, so the next window does not repeat it
-            failed += 1
-            with FAILURES.open("a") as fh:
-                why = f"outlasted the window's {cap:.0f} s left; run it alone with --retry-failed"
-                fh.write(json.dumps({"version": v, "part": part, "case": case, "level": lv, "error": why}) + "\n")
-            print(f"[{i}/{len(todo)}] FAILED {v} {part} {case} L{lv}: {why}", flush=True)
-            continue
-        if proc.returncode != 0:
-            failed += 1
-            with FAILURES.open("a") as fh:
-                why = proc.stderr.strip().splitlines()[-1:] or ["?"]
-                failure = {"version": v, "part": part, "case": case, "level": lv, "error": why[0]}
-                fh.write(json.dumps(failure) + "\n")
-            print(
-                f"[{i}/{len(todo)}] FAILED {v} {part} {case} L{lv}: {proc.stderr.strip().splitlines()[-1:]}", flush=True
-            )
-            continue
-        # the run's result is its one JSON line; gmsh writes its own messages to the same stream, sometimes after it
-        r = None
-        for line in reversed(proc.stdout.strip().splitlines()):
-            if line.startswith("{"):
-                try:
-                    r = json.loads(line)
-                    break
-                except json.JSONDecodeError:
-                    continue
-        if r is None or r.get("case") != case:
-            failed += 1
-            print(f"[{i}/{len(todo)}] FAILED {v} {part} {case} L{lv}: no result line", flush=True)
-            continue
-        with RESULTS.open("a") as fh:
-            fh.write(json.dumps(r) + "\n")
-        longest = max(longest, time.time() - t0)
-        print(
-            f"[{i}/{len(todo)}] {v} {part} {case} L{lv}: {r['tets']} tets, vol {100 * r['volumeErr']:+.2f} %, "
-            f"vm {r['vm']['value']:.2f} MPa at {r['vm']['at']}, u {r['umax']['value']:.4f} mm, "
-            f"{time.time() - t0:.0f} s",
-            flush=True,
-        )
+    for i, item in enumerate(todo, 1):
+        outcome, took = run_item(f"[{i}/{len(todo)}]", item, args, started, longest)
+        failed += outcome == "failed"
+        left += outcome == "left"
+        longest = max(longest, took) if outcome == "done" else longest
     print(f"{len(todo)} runs, {len(todo) - failed - left} done, {failed} failed, {left} left", flush=True)
     return 1 if failed else 0
 
