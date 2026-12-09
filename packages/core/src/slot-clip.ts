@@ -414,6 +414,25 @@ function distanceToRings(rings: readonly (readonly Vec2[])[], [x, y]: Vec2): num
   return least;
 }
 
+/**
+ * The trial's nubs (T268): each a frustum along the peg's normal, from inside the peg to nubMm proud, centred
+ * 0.5 mm into the slot's front chamfer, so all of it is past the straight wall once the peg is home.
+ */
+function trialNubs(engine: Engine, [x, y]: [number, number], w: number, depth: number, nubMm: number): Manifold[] {
+  const nubs: Manifold[] = [];
+  const zc = depth + BOARD_THICKNESS_MM - SLOT_CHAMFER_MM / 2;
+  const inside = 0.6;
+  for (const side of [-1, 1]) {
+    for (const k of [-1, 1]) {
+      const cone = engine.Manifold.cylinder(inside + nubMm, NUB_ACROSS_MM / 2, NUB_TIP_MM / 2, 24);
+      const turned = cone.rotate([0, side * 90, 0]);
+      nubs.push(turned.translate([x + side * (w / 2 - inside), y + k * NUB_SPACING_MM, zc]));
+      for (const m of [cone, turned]) m.delete();
+    }
+  }
+  return nubs;
+}
+
 /** A peg with three ribs along each long side, its tip chamfered (C199) and its root (D266). */
 function ribbedPeg(
   engine: Engine,
@@ -447,21 +466,7 @@ function ribbedPeg(
       );
     }
   }
-  // the trial's nubs (T268): each a frustum along the peg's normal, from inside the peg to nubMm proud, centred
-  // 0.5 mm into the slot's front chamfer, so all of it is past the straight wall once the peg is home
-  const nubs: Manifold[] = [];
-  if (nubMm > 0) {
-    const zc = depth + BOARD_THICKNESS_MM - SLOT_CHAMFER_MM / 2;
-    const inside = 0.6;
-    for (const side of [-1, 1]) {
-      for (const k of [-1, 1]) {
-        const cone = engine.Manifold.cylinder(inside + nubMm, NUB_ACROSS_MM / 2, NUB_TIP_MM / 2, 24);
-        const turned = cone.rotate([0, side * 90, 0]);
-        nubs.push(turned.translate([x + side * (w / 2 - inside), y + k * NUB_SPACING_MM, zc]));
-        for (const m of [cone, turned]) m.delete();
-      }
-    }
-  }
+  const nubs = nubMm > 0 ? trialNubs(engine, [x, y], w, depth, nubMm) : [];
   const part = engine.Manifold.union([peg, ...ribs, ...nubs]);
   for (const m of [peg, ...ribs, ...nubs]) m.delete();
   return part;
