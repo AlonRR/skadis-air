@@ -66,30 +66,29 @@ describe('slotPlaces', () => {
 
   it('every place is on the grid and on the board, for every size up to 5 x 5 and all 16 side choices', () => {
     const states = ['open', 'closed'] as const;
-    let boards = 0;
-    for (let columns = 1; columns <= 5; columns++) {
-      for (let rows = 1; rows <= 5; rows++) {
-        for (let m = 0; m < 16; m++) {
-          const sides: Sides = {
-            left: states[m & 1] ?? 'open',
-            right: states[(m >> 1) & 1] ?? 'open',
-            bottom: states[(m >> 2) & 1] ?? 'open',
-            top: states[(m >> 3) & 1] ?? 'open',
-          };
-          const places = slotPlaces(columns, rows, sides);
-          for (const p of places) {
-            expect(onSkadisGrid(p.xMm, p.yMm)).toBe(true);
-            expect(p.xMm).toBeGreaterThanOrEqual(0);
-            expect(p.xMm).toBeLessThanOrEqual(40 * columns);
-            expect(p.yMm).toBeGreaterThanOrEqual(0);
-            expect(p.yMm).toBeLessThanOrEqual(40 * rows);
-          }
-          // The whole slots do not depend on the sides: one per tile, and one where four tiles meet.
-          expect(byPart(places).whole).toBe(columns * rows + (columns - 1) * (rows - 1));
-          boards++;
-        }
+    const everyChoice = Array.from({ length: 16 }, (_, m): Sides => ({
+      left: states[m & 1] ?? 'open',
+      right: states[(m >> 1) & 1] ?? 'open',
+      bottom: states[(m >> 2) & 1] ?? 'open',
+      top: states[(m >> 3) & 1] ?? 'open',
+    }));
+    const sizes = [1, 2, 3, 4, 5];
+    const boardsToCheck = sizes.flatMap((columns) =>
+      sizes.flatMap((rows) => everyChoice.map((sides) => ({ columns, rows, sides }))),
+    );
+    for (const { columns, rows, sides } of boardsToCheck) {
+      const places = slotPlaces(columns, rows, sides);
+      for (const p of places) {
+        expect(onSkadisGrid(p.xMm, p.yMm)).toBe(true);
+        expect(p.xMm).toBeGreaterThanOrEqual(0);
+        expect(p.xMm).toBeLessThanOrEqual(40 * columns);
+        expect(p.yMm).toBeGreaterThanOrEqual(0);
+        expect(p.yMm).toBeLessThanOrEqual(40 * rows);
       }
+      // The whole slots do not depend on the sides: one per tile, and one where four tiles meet.
+      expect(byPart(places).whole).toBe(columns * rows + (columns - 1) * (rows - 1));
     }
+    const boards = boardsToCheck.length;
     expect(boards).toBe(400);
   });
 
