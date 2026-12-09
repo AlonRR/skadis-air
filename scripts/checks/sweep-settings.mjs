@@ -84,6 +84,49 @@ function levels(type, s, building) {
 
 const pairKey = (i, a, j, b) => (i < j ? `${i}:${a}|${j}:${b}` : `${j}:${b}|${i}:${a}`);
 
+/** How many pairs still uncovered setting i at its value a would cover beside the values already in the row. */
+function pairsGained(uncovered, row, i, a) {
+  let n = 0;
+  row.forEach((b, j) => {
+    if (j !== i && b >= 0 && uncovered.has(pairKey(i, a, j, b))) n++;
+  });
+  return n;
+}
+
+/** The value of setting i that covers the most pairs still uncovered, ties broken by the random source. */
+function bestValue(factors, uncovered, row, i, rand) {
+  let pick = 0;
+  let most = -1;
+  for (let a = 0; a < factors[i].length; a++) {
+    const n = pairsGained(uncovered, row, i, a);
+    if (n > most || (n === most && rand() < 0.5)) [pick, most] = [a, n];
+  }
+  return pick;
+}
+
+/** A row that holds the pair `first` and, for each other setting in a random order, its best value. */
+function candidateRow(factors, uncovered, first, rand) {
+  const row = Array.from({ length: factors.length }, () => -1);
+  const [p, q] = first.split('|').map((x) => x.split(':').map(Number));
+  row[p[0]] = p[1];
+  row[q[0]] = q[1];
+  const order = factors.map((_, i) => i).filter((i) => row[i] < 0);
+  for (let k = order.length - 1; k > 0; k--) {
+    const r = Math.floor(rand() * (k + 1));
+    [order[k], order[r]] = [order[r], order[k]];
+  }
+  for (const i of order) row[i] = bestValue(factors, uncovered, row, i, rand);
+  return row;
+}
+
+/** Every pair a row holds, as a list of the keys. */
+function pairsOf(row) {
+  const keys = [];
+  for (let i = 0; i < row.length; i++)
+    for (let j = i + 1; j < row.length; j++) keys.push(pairKey(i, row[i], j, row[j]));
+  return keys;
+}
+
 /** Rows that between them hold every value of every setting beside every value of every other (a greedy pairwise
  * cover, as AETG builds one). */
 function pairwise(factors, seed) {
@@ -101,34 +144,11 @@ function pairwise(factors, seed) {
     let bestScore = -1;
     const first = [...uncovered][Math.floor(rand() * Math.min(uncovered.size, 50))];
     for (let c = 0; c < 40; c++) {
-      const row = Array.from({ length: factors.length }, () => -1);
-      const [p, q] = first.split('|').map((x) => x.split(':').map(Number));
-      row[p[0]] = p[1];
-      row[q[0]] = q[1];
-      const order = factors.map((_, i) => i).filter((i) => row[i] < 0);
-      for (let k = order.length - 1; k > 0; k--) {
-        const r = Math.floor(rand() * (k + 1));
-        [order[k], order[r]] = [order[r], order[k]];
-      }
-      for (const i of order) {
-        let pick = 0;
-        let most = -1;
-        for (let a = 0; a < factors[i].length; a++) {
-          let n = 0;
-          row.forEach((b, j) => {
-            if (j !== i && b >= 0 && uncovered.has(pairKey(i, a, j, b))) n++;
-          });
-          if (n > most || (n === most && rand() < 0.5)) [pick, most] = [a, n];
-        }
-        row[i] = pick;
-      }
-      let score = 0;
-      for (let i = 0; i < row.length; i++)
-        for (let j = i + 1; j < row.length; j++) if (uncovered.has(pairKey(i, row[i], j, row[j]))) score++;
+      const row = candidateRow(factors, uncovered, first, rand);
+      const score = pairsOf(row).filter((k) => uncovered.has(k)).length;
       if (score > bestScore) [best, bestScore] = [row, score];
     }
-    for (let i = 0; i < best.length; i++)
-      for (let j = i + 1; j < best.length; j++) uncovered.delete(pairKey(i, best[i], j, best[j]));
+    for (const k of pairsOf(best)) uncovered.delete(k);
     rows.push(best);
   }
   return rows;
