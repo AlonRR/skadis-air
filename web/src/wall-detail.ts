@@ -127,31 +127,38 @@ export function wallSize(grid: WallGrid): [number, number] {
   return [x1 - x0, y1 - y0];
 }
 
+type Candidate = { column: number; row: number; distance: number };
+
+/** The panels within `reach` of the eye whose slots are wide enough on screen and in view, in grid order. */
+function nearbyPanels(grid: WallGrid, eye: Eye, options: DetailOptions, reach: number, depth: number): Candidate[] {
+  const candidates: Candidate[] = [];
+  if (depth >= reach) return candidates;
+  const across = Math.sqrt(reach * reach - depth * depth);
+  const [c0, r0] = [
+    firstReaching(grid.xs, grid.widths, eye.x - across),
+    firstReaching(grid.ys, grid.heights, eye.y - across),
+  ];
+  for (let column = c0; column < grid.xs.length && (grid.xs[column] ?? 0) < eye.x + across; column++) {
+    for (let row = r0; row < grid.ys.length && (grid.ys[row] ?? 0) < eye.y + across; row++) {
+      const rect = panelRect(grid, column, row);
+      const dx = Math.max(rect[0] - eye.x, 0, eye.x - rect[2]);
+      const dy = Math.max(rect[1] - eye.y, 0, eye.y - rect[3]);
+      const distance = Math.hypot(dx, dy, depth);
+      const slotPx = (grid.slot.widthMm * eye.pixelsAtOneMm) / Math.max(distance, 1e-6);
+      const needed = options.shown.has(key(column, row)) ? options.keepSlotPx : options.showSlotPx;
+      if (slotPx >= needed && options.inView(rect)) candidates.push({ column, row, distance });
+    }
+  }
+  return candidates;
+}
+
 /** What to draw in full and what stands in for the rest, seen from `eye`. */
 export function chooseDetail(grid: WallGrid, eye: Eye, options: DetailOptions): Detail {
   // Only panels within this distance can have slots wide enough, so only they are looked at: the columns and
   // rows the distance reaches, found by halving, however large the wall.
   const reach = (grid.slot.widthMm * eye.pixelsAtOneMm) / Math.min(options.showSlotPx, options.keepSlotPx);
   const depth = Math.abs(eye.z - grid.frontMm);
-  const candidates: { column: number; row: number; distance: number }[] = [];
-  if (depth < reach) {
-    const across = Math.sqrt(reach * reach - depth * depth);
-    const [c0, r0] = [
-      firstReaching(grid.xs, grid.widths, eye.x - across),
-      firstReaching(grid.ys, grid.heights, eye.y - across),
-    ];
-    for (let column = c0; column < grid.xs.length && (grid.xs[column] ?? 0) < eye.x + across; column++) {
-      for (let row = r0; row < grid.ys.length && (grid.ys[row] ?? 0) < eye.y + across; row++) {
-        const rect = panelRect(grid, column, row);
-        const dx = Math.max(rect[0] - eye.x, 0, eye.x - rect[2]);
-        const dy = Math.max(rect[1] - eye.y, 0, eye.y - rect[3]);
-        const distance = Math.hypot(dx, dy, depth);
-        const slotPx = (grid.slot.widthMm * eye.pixelsAtOneMm) / Math.max(distance, 1e-6);
-        const needed = options.shown.has(key(column, row)) ? options.keepSlotPx : options.showSlotPx;
-        if (slotPx >= needed && options.inView(rect)) candidates.push({ column, row, distance });
-      }
-    }
-  }
+  const candidates = nearbyPanels(grid, eye, options, reach, depth);
   candidates.sort((a, b) => a.distance - b.distance);
   const full: [number, number][] = [];
   let spent = 0;
@@ -168,6 +175,17 @@ export function chooseDetail(grid: WallGrid, eye: Eye, options: DetailOptions): 
 /** A panel's rectangle on the wall's face, where its edges lie. */
 export function panelRect(grid: WallGrid, column: number, row: number): Rect {
   return [edgeX(grid, column), edgeY(grid, row), edgeX(grid, column + 1), edgeY(grid, row + 1)];
+}
+
+/** What lies outside `middle` within `r`: below and above it across the whole rectangle, then left and right of it. */
+function outsideMiddle(r: Rect, middle: Rect): Rect[] {
+  const parts: Rect[] = [
+    [r[0], r[1], r[2], middle[1]],
+    [r[0], middle[3], r[2], r[3]],
+    [r[0], middle[1], middle[0], middle[3]],
+    [middle[2], middle[1], r[2], middle[3]],
+  ];
+  return parts.filter((p) => p[0] < p[2] && p[1] < p[3]);
 }
 
 /**
@@ -224,14 +242,7 @@ function coverRest(grid: WallGrid, full: readonly [number, number][]): { standIn
     ];
     if (middle[0] < middle[2] && middle[1] < middle[3]) {
       standIns.push(middle);
-      // what lies outside the middle: below and above it across the whole rectangle, then left and right of it
-      const parts: Rect[] = [
-        [r[0], r[1], r[2], middle[1]],
-        [r[0], middle[3], r[2], r[3]],
-        [r[0], middle[1], middle[0], middle[3]],
-        [middle[2], middle[1], r[2], middle[3]],
-      ];
-      for (const p of parts) if (p[0] < p[2] && p[1] < p[3]) plain.push(p);
+      plain.push(...outsideMiddle(r, middle));
     } else {
       plain.push(r);
     }
