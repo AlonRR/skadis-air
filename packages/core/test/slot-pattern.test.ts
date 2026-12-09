@@ -114,12 +114,12 @@ describe('where the slots go with none at the corners (D641 a)', () => {
       const places = slotPlaces(w / 40, h / 40, kind.values['sides'] as Sides, 'offset').filter(
         (p) => p.part === 'half',
       );
-      for (const x of kind.xs)
-        for (const y of kind.ys)
-          for (const p of places) {
-            const at = `${p.xMm + x},${p.yMm + y}`;
-            halves.set(at, (halves.get(at) ?? 0) + 1);
-          }
+      const offsets = kind.xs.flatMap((x) => kind.ys.map((y) => [x, y] as const));
+      for (const [x, y] of offsets)
+        for (const p of places) {
+          const at = `${p.xMm + x},${p.yMm + y}`;
+          halves.set(at, (halves.get(at) ?? 0) + 1);
+        }
     }
     expect(halves.size).toBeGreaterThan(0);
     expect([...halves.values()].every((n) => n === 2)).toBe(true);
