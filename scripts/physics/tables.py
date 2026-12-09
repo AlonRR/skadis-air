@@ -34,13 +34,8 @@ def load() -> dict:
     return runs
 
 
-def where(version: str, part: str, case_id: str, at: list | None) -> str:
-    """A place named from the case's own features: the hooks' slots, the held faces' centres."""
-    if at is None:
-        return "-"
-    meta = json.loads((PARTS / version / f"{part}.json").read_text())
-    case = next(c for c in meta["cases"] if c["id"] == case_id)
-    x, y, z = at
+def _slot_and_ring_places(case: dict, x: float, y: float) -> list:
+    """Distances to the case's hook slots (and the slot below each) and to its held rings' centres."""
     named = []
     for load in case["loads"]:
         if "hook" in load:
@@ -51,17 +46,34 @@ def where(version: str, part: str, case_id: str, at: list | None) -> str:
         if "rho" in sel:
             cx, cy = sel["rho"]["centre"]
             named.append((math.hypot(x - cx, y - cy), f"{sel['label']} ({cx:g}, {cy:g})"))
+    return named
+
+
+def _connector_place(case: dict, at: list) -> str:
+    """A connector's place: how far from its held face, a box (C336), and where."""
+    x, y, z = at
+    named = []
+    for sel in case["fixed"]:
+        if "box" in sel:
+            lo, hi = sel["box"]
+            gap = [max(lo[i] - c, 0.0, c - hi[i]) for i, c in enumerate(at)]
+            named.append((math.hypot(*gap), sel["label"]))
     if not named:
-        # a connector: how far from its held face, a box (C336), and where
-        for sel in case["fixed"]:
-            if "box" in sel:
-                lo, hi = sel["box"]
-                gap = [max(lo[i] - c, 0.0, c - hi[i]) for i, c in enumerate(at)]
-                named.append((math.hypot(*gap), sel["label"]))
-        if not named:
-            return f"({x:.1f}, {y:.1f}, {z:.1f})"
-        d, name = min(named)
-        return f"{d:.1f} mm from the {name}, at ({x:.1f}, {y:.1f}, {z:.1f})"
+        return f"({x:.1f}, {y:.1f}, {z:.1f})"
+    d, name = min(named)
+    return f"{d:.1f} mm from the {name}, at ({x:.1f}, {y:.1f}, {z:.1f})"
+
+
+def where(version: str, part: str, case_id: str, at: list | None) -> str:
+    """A place named from the case's own features: the hooks' slots, the held faces' centres."""
+    if at is None:
+        return "-"
+    meta = json.loads((PARTS / version / f"{part}.json").read_text())
+    case = next(c for c in meta["cases"] if c["id"] == case_id)
+    x, y, z = at
+    named = _slot_and_ring_places(case, x, y)
+    if not named:
+        return _connector_place(case, at)
     d, name = min(named)
     face = "back" if z < 0.5 else "front" if z > 4.5 else "mid"
     if z < -0.5:
@@ -391,6 +403,24 @@ def wall_regions(xyz):
     return clip, panels
 
 
+def _wall_cells(version: str, part: str, case_id: str, d) -> list:
+    """The peak and its place in the panels, then in the clip, from one saved field."""
+    import numpy as np
+
+    member = (d["dfix"] > 1.0) & (d["dload"] > 3.0)
+    clip, panels = wall_regions(d["xyz"])
+    cells = []
+    for region in (panels, clip):
+        m = member & region
+        if not m.any():
+            cells += [f"under {d['vm'].min():.2f}", "-"]
+            continue
+        k = np.argmax(np.where(m, d["vm"], -np.inf))
+        at = d["xyz"][k]
+        cells += [f"{d['vm'][k]:.2f}", where(version, part, case_id, [float(c) for c in at])]
+    return cells
+
+
 def print_walls(runs: dict, items: list) -> None:
     """The walls' peaks read again from the saved stresses, the panels and the clip apart (C337, C339)."""
     import numpy as np
@@ -404,18 +434,7 @@ def print_walls(runs: dict, items: list) -> None:
             path = FIELDS / version / part / f"{case_id}-L{level}.npz"
             if not path.exists():
                 continue
-            d = np.load(path)
-            member = (d["dfix"] > 1.0) & (d["dload"] > 3.0)
-            clip, panels = wall_regions(d["xyz"])
-            cells = []
-            for region in (panels, clip):
-                m = member & region
-                if m.any():
-                    k = np.argmax(np.where(m, d["vm"], -np.inf))
-                    at = d["xyz"][k]
-                    cells += [f"{d['vm'][k]:.2f}", where(version, part, case_id, [float(c) for c in at])]
-                else:
-                    cells += [f"under {d['vm'].min():.2f}", "-"]
+            cells = _wall_cells(version, part, case_id, np.load(path))
             print(f"| {label} | {case_id} | {level} | " + " | ".join(cells) + " |")
     print()
 
