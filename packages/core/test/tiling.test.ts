@@ -247,28 +247,30 @@ describe("a wall's panels as they go to the printer (Q3)", () => {
   it("fits every preset's bed as it comes, turned a quarter where it fits only turned", () => {
     let [checked, turned] = [0, 0];
     const misfits: string[] = [];
-    for (const bed of beds) {
-      for (const [widthMm, heightMm] of walls) {
-        for (const [seams, sides] of [
-          ['through', CLOSED],
-          ['between', CLOSED],
-          ['through', undefined],
-          ['between', undefined],
-        ] as const) {
-          const plan = wallPlan(wall({ widthMm, heightMm, seams, ...(sides ? { sides } : {}) }), bed);
-          for (const panel of plan?.panels ?? []) {
-            const hanging = standIn(panel, seams);
-            const printed = printedPart(SOLID, hanging, bed);
-            const [before, after] = [lies(hanging), lies(printed)];
-            for (const m of [hanging, printed]) m.delete();
-            checked += 1;
-            if (Math.abs(after.x - before.x) > 1e-6) turned += 1;
-            if (!fits(after, bed) || after.min.some((v) => v !== 0)) {
-              misfits.push(
-                `${bed.name}, ${widthMm} x ${heightMm} ${seams} ${sides ? 'closed' : 'open'}: ${after.x} x ${after.y}`,
-              );
-            }
-          }
+    const variants = [
+      ['through', CLOSED],
+      ['between', CLOSED],
+      ['through', undefined],
+      ['between', undefined],
+    ] as const;
+    const cases = beds.flatMap((bed) =>
+      walls.flatMap(([widthMm, heightMm]) =>
+        variants.map(([seams, sides]) => ({ bed, widthMm, heightMm, seams, sides })),
+      ),
+    );
+    for (const { bed, widthMm, heightMm, seams, sides } of cases) {
+      const plan = wallPlan(wall({ widthMm, heightMm, seams, ...(sides ? { sides } : {}) }), bed);
+      for (const panel of plan?.panels ?? []) {
+        const hanging = standIn(panel, seams);
+        const printed = printedPart(SOLID, hanging, bed);
+        const [before, after] = [lies(hanging), lies(printed)];
+        for (const m of [hanging, printed]) m.delete();
+        checked += 1;
+        if (Math.abs(after.x - before.x) > 1e-6) turned += 1;
+        if (!fits(after, bed) || after.min.some((v) => v !== 0)) {
+          misfits.push(
+            `${bed.name}, ${widthMm} x ${heightMm} ${seams} ${sides ? 'closed' : 'open'}: ${after.x} x ${after.y}`,
+          );
         }
       }
     }
