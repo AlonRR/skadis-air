@@ -31,6 +31,26 @@ const f1 = (v) => v.toFixed(1);
 const f2 = (v) => v.toFixed(2);
 const round = (v) => Math.round(v * 100) / 100;
 
+/** Where the face voids inside the mid-depth void `m` meet: the middles of the pieces where two of them, each
+ * grown 0.3 mm, overlap inside it. */
+function passagesIn(inside, m) {
+  const grown = inside.map((f) => f.offset(0.3, 'Square').intersect(m));
+  const places = [];
+  for (let i = 0; i < grown.length; i++)
+    for (let j = i + 1; j < grown.length; j++) places.push(...overlapMiddles(grown[i], grown[j]));
+  return places;
+}
+
+/** The middles of the pieces, past a vanishing area, where two cross sections overlap. */
+function overlapMiddles(a, b) {
+  const middles = [];
+  for (const piece of a.intersect(b).decompose()) {
+    if (piece.area() < 1e-6) continue;
+    const pb = piece.bounds();
+    middles.push([round((pb.min[0] + pb.max[0]) / 2), round((pb.min[1] + pb.max[1]) / 2)]);
+  }
+  return middles;
+}
 /** Where a board parts through its depth, from its sections alone. */
 function partings(kit, board) {
   const { CrossSection } = kit;
@@ -62,14 +82,7 @@ function partings(kit, board) {
   for (const m of all.subtract(mid).decompose()) {
     const inside = faceVoids.filter((f) => f.intersect(m).area() > 1e-6);
     if (inside.length < 2) continue;
-    const grown = inside.map((f) => f.offset(0.3, 'Square').intersect(m));
-    for (let i = 0; i < grown.length; i++)
-      for (let j = i + 1; j < grown.length; j++)
-        for (const piece of grown[i].intersect(grown[j]).decompose()) {
-          if (piece.area() < 1e-6) continue;
-          const pb = piece.bounds();
-          places.push([round((pb.min[0] + pb.max[0]) / 2), round((pb.min[1] + pb.max[1]) / 2)]);
-        }
+    places.push(...passagesIn(inside, m));
   }
   places.sort((p, q) => p[1] - q[1] || p[0] - q[0]);
   const islands = mid
@@ -95,22 +108,26 @@ const sideOf = (f) => ({
   places: f.places.length,
 });
 
+/** `best`, or the nearest point to p on the segments of `other` if it is nearer (the first of equals stays). */
+function nearerOnRing(best, p, other, swap) {
+  for (let i = 0; i < other.length; i++) {
+    const q = toSegment(p, other[i], other[(i + 1) % other.length]);
+    const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (d < best.d) best = swap ? { d, a: q, b: p } : { d, a: p, b: q };
+  }
+  return best;
+}
+
+/** `best`, or the nearest of every point of the rings `from` to the rings `to`, if nearer. */
+function sweepRings(best, from, to, swap) {
+  for (const ring of from) for (const p of ring) for (const other of to) best = nearerOnRing(best, p, other, swap);
+  return best;
+}
+
 /** The shortest distance between two sets of rings, and where: point to segment, both ways. */
 function closest(ringsA, ringsB) {
-  let best = { d: Infinity, a: [0, 0], b: [0, 0] };
-  const sweep = (from, to, swap) => {
-    for (const ring of from)
-      for (const p of ring)
-        for (const other of to)
-          for (let i = 0; i < other.length; i++) {
-            const q = toSegment(p, other[i], other[(i + 1) % other.length]);
-            const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
-            if (d < best.d) best = swap ? { d, a: q, b: p } : { d, a: p, b: q };
-          }
-  };
-  sweep(ringsA, ringsB, false);
-  sweep(ringsB, ringsA, true);
-  return best;
+  const best = { d: Infinity, a: [0, 0], b: [0, 0] };
+  return sweepRings(sweepRings(best, ringsA, ringsB, false), ringsB, ringsA, true);
 }
 
 export function build(kit) {
