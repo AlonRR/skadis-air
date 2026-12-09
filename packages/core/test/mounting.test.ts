@@ -242,17 +242,10 @@ describe('standoffs on the back (D75)', () => {
       { columns: 2, rows: 2, sides: CLOSED, cornerRadiusMm: 20 },
       { screwMm: 5, standoffHeightMm: 20 },
     );
-    let checked = 0;
-    for (const z of [-10, 4.9]) {
-      for (const poly of keep(board.slice(z)).toPolygons()) {
-        for (const [x, y] of poly) {
-          if (x < 20 && y < 20) {
-            expect(Math.hypot(x - 20, y - 20)).toBeLessThanOrEqual(20 + 1e-6);
-            checked++;
-          }
-        }
-      }
-    }
+    const points = [-10, 4.9].flatMap((z) => keep(board.slice(z)).toPolygons().flat());
+    const inCorner = points.filter(([x, y]) => x < 20 && y < 20);
+    for (const [x, y] of inCorner) expect(Math.hypot(x - 20, y - 20)).toBeLessThanOrEqual(20 + 1e-6);
+    const checked = inCorner.length;
     expect(checked).toBeGreaterThan(64); // the standoff's ring and the corner's arc were both looked at
   });
 
