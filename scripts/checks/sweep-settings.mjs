@@ -453,6 +453,29 @@ async function buildPass(id, only) {
 
 /** Each choice's live options built in turn, every other choice and the sides in a pairwise set of contexts, a board
  * 80 mm square: two options that make the same part, where the page lets both be chosen, are one too many. */
+/** What each live option of each choice makes in one context: the part's name and its size and volume signature. */
+function aliasEntries(engine, type, context, c) {
+  const entries = [];
+  for (const s of type.settings) {
+    if (s.kind !== 'choice' || NOT_ALIASES.has(s.key)) continue;
+    for (const o of s.options) {
+      const given = { ...context, [s.key]: o.value };
+      // only where the page shows the field and lets this option be chosen
+      if (settingsNotApplying(type.settings, given).includes(s.key)) continue;
+      if (optionsOff(type.settings, given)[s.key]?.[o.value] !== undefined) continue;
+      const part = buildOne(engine, type, given, 'alias');
+      entries.push({
+        context: c,
+        key: s.key,
+        option: o.value,
+        name: part.name,
+        sig: part.volume === undefined ? null : sig(part),
+      });
+    }
+  }
+  return entries;
+}
+
 async function aliasPass(id) {
   const engine = await loadEngine();
   for (const type of chosenTypes(id)) {
@@ -468,23 +491,7 @@ async function aliasPass(id) {
     const index = [];
     let i = 0;
     for (const [c, context] of contexts.entries()) {
-      for (const s of type.settings) {
-        if (s.kind !== 'choice' || NOT_ALIASES.has(s.key)) continue;
-        for (const o of s.options) {
-          const given = { ...context, [s.key]: o.value };
-          // only where the page shows the field and lets this option be chosen
-          if (settingsNotApplying(type.settings, given).includes(s.key)) continue;
-          if (optionsOff(type.settings, given)[s.key]?.[o.value] !== undefined) continue;
-          const part = buildOne(engine, type, given, 'alias');
-          index.push({
-            context: c,
-            key: s.key,
-            option: o.value,
-            name: part.name,
-            sig: part.volume === undefined ? null : sig(part),
-          });
-        }
-      }
+      index.push(...aliasEntries(engine, type, context, c));
       console.log(`${type.id}: context ${++i} of ${contexts.length}`);
     }
     writeJson(join(out, `alias-${type.id}.json`), index);
