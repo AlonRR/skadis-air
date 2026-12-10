@@ -309,16 +309,16 @@ describe("the slot clip's posts, their roots on its bar (D375)", () => {
 
   it('exports closed, each edge on two facets, where a keyhole pad leaves a post at a few degrees between the slots', () => {
     let checked = 0;
-    for (const boards of ['2', '2-stacked'] as const) {
-      for (const fixing of ['none', 'screw', 'keyhole'] as const) {
-        for (const screwMm of [3, 4, 5]) {
-          for (const depthMm of [15, 20, 30]) {
-            const given = { boards, seams: 'between', fixing, screwMm, depthMm } as const;
-            expect(edgesNotOnTwoFacets(meshOf(clip(given))), JSON.stringify(given)).toBe(0);
-            checked++;
-          }
-        }
-      }
+    const grid = (['2', '2-stacked'] as const).flatMap((boards) =>
+      (['none', 'screw', 'keyhole'] as const).flatMap((fixing) =>
+        [3, 4, 5].flatMap((screwMm) =>
+          [15, 20, 30].map((depthMm) => ({ boards, seams: 'between', fixing, screwMm, depthMm }) as const),
+        ),
+      ),
+    );
+    for (const given of grid) {
+      expect(edgesNotOnTwoFacets(meshOf(clip(given))), JSON.stringify(given)).toBe(0);
+      checked++;
     }
     expect(checked).toBe(54);
     // the control: a facet given twice puts each of its three edges on three facets
@@ -450,35 +450,35 @@ describe("the slot clip's posts, their roots on over the bar's side chamfer (D40
 
   it('exports closed with no facet of no area, every layout, fixing, head and screw at 15, 20 and 30 mm deep', () => {
     let [built, refused] = [0, 0];
-    for (const [boards, seams] of [
+    const layouts = [
       ['2', 'through'],
       ['2-stacked', 'through'],
       ['4', 'through'],
       ['2', 'between'],
       ['2-stacked', 'between'],
-    ] as const) {
-      for (const fixing of ['none', 'screw', 'keyhole'] as const) {
-        // the screw's head and size matter to a screw, its size alone to a keyhole, neither without a fixing
-        const heads = fixing === 'screw' ? (['countersunk', 'round'] as const) : (['countersunk'] as const);
-        for (const screwHead of heads) {
-          for (const screwMm of fixing === 'none' ? [4] : [3, 4, 5]) {
-            for (const depthMm of [15, 20, 30]) {
-              const given = { boards, seams, fixing, screwHead, screwMm, depthMm };
-              let p: SlotClipParams;
-              try {
-                p = slotClipParams(given);
-              } catch {
-                refused++;
-                continue;
-              }
-              const mesh = meshOf(keep(makeSlotClip(engine, p)));
-              expect(edgesNotOnTwoFacets(mesh), JSON.stringify(given)).toBe(0);
-              expect(degenerateFacets(mesh), JSON.stringify(given)).toBe(0);
-              built++;
-            }
-          }
-        }
+    ] as const;
+    // the screw's head and size matter to a screw, its size alone to a keyhole, neither without a fixing
+    const grid = layouts.flatMap(([boards, seams]) =>
+      (['none', 'screw', 'keyhole'] as const).flatMap((fixing) =>
+        (fixing === 'screw' ? (['countersunk', 'round'] as const) : (['countersunk'] as const)).flatMap((screwHead) =>
+          (fixing === 'none' ? [4] : [3, 4, 5]).flatMap((screwMm) =>
+            [15, 20, 30].map((depthMm) => ({ boards, seams, fixing, screwHead, screwMm, depthMm })),
+          ),
+        ),
+      ),
+    );
+    for (const given of grid) {
+      let p: SlotClipParams;
+      try {
+        p = slotClipParams(given);
+      } catch {
+        refused++;
+        continue;
       }
+      const mesh = meshOf(keep(makeSlotClip(engine, p)));
+      expect(edgesNotOnTwoFacets(mesh), JSON.stringify(given)).toBe(0);
+      expect(degenerateFacets(mesh), JSON.stringify(given)).toBe(0);
+      built++;
     }
     // 5 layouts at 3 depths, 10 clips each: no fixing, a screw with 2 heads in 3 sizes, a keyhole in 3; through the
     // slots, a 5 mm screw's head is refused as too wide between the seam and a post, with either head (3 x 2 x 3)
@@ -557,40 +557,46 @@ describe("the walls of a hook's room in each standoff behind a slot, their roots
 
   it('exports closed with no facet of no area, every board type, size and mounting behind the slots', () => {
     let [checked, refused] = [0, 0];
-    for (const type of [SOLID, LIGHTENED, SKELETON]) {
-      for (const size of [
-        { widthMm: 80, heightMm: 80, sides: CLOSED, seams: 'through' },
-        { widthMm: 120, heightMm: 160, sides: CLOSED, seams: 'through' },
-        { widthMm: 160, heightMm: 120, sides: ALL_OPEN, seams: 'through' },
-        { widthMm: 160, heightMm: 160, sides: ALL_OPEN, seams: 'between' },
-      ] as const) {
-        for (const mounting of [
-          ...MOUNTINGS,
-          // the lock screws above at the screw size, 4 mm, their heads through a groove (D479); one of its own, 2.5 mm,
-          // whose 5 mm head passes the slot, as the start was before
-          { screwHead: 'keyhole', lockScrews: 'bottom', lockScrewSize: 'own', lockScrewMm: 2.5 },
-          { screwHead: 'keyhole', lockScrews: 'none', screwMm: 3 },
-          { screwHead: 'keyhole', lockScrews: 'none', screwMm: 5 },
-          // on tape, each post's pad at the wall, and posts with no screws (D619, 31 Oct 2026)
-          { screwHead: 'tape', standoffHeightMm: 18 },
-          { screwHead: 'tape', tapeWidthMm: 30, tapeLengthMm: 36, standoffHeightMm: 24 },
-          { screwHead: 'none' },
-        ]) {
-          const given = { ...size, ...mounting };
-          let built: Manifold;
-          try {
-            built = board(type, given);
-          } catch (error) {
-            if (!(error instanceof SettingsProblem)) throw error;
-            refused++;
-            continue;
-          }
-          const mesh = meshOf(built);
-          expect(edgesNotOnTwoFacets(mesh), `${type.id} ${JSON.stringify(given)}`).toBe(0);
-          expect(degenerateFacets(mesh), `${type.id} ${JSON.stringify(given)}`).toBe(0);
-          checked++;
-        }
+    const sizes = [
+      { widthMm: 80, heightMm: 80, sides: CLOSED, seams: 'through' },
+      { widthMm: 120, heightMm: 160, sides: CLOSED, seams: 'through' },
+      { widthMm: 160, heightMm: 120, sides: ALL_OPEN, seams: 'through' },
+      { widthMm: 160, heightMm: 160, sides: ALL_OPEN, seams: 'between' },
+    ] as const;
+    const mountings = [
+      ...MOUNTINGS,
+      // the lock screws above at the screw size, 4 mm, their heads through a groove (D479); one of its own, 2.5 mm,
+      // whose 5 mm head passes the slot, as the start was before
+      { screwHead: 'keyhole', lockScrews: 'bottom', lockScrewSize: 'own', lockScrewMm: 2.5 },
+      { screwHead: 'keyhole', lockScrews: 'none', screwMm: 3 },
+      { screwHead: 'keyhole', lockScrews: 'none', screwMm: 5 },
+      // on tape, each post's pad at the wall, and posts with no screws (D619, 31 Oct 2026)
+      { screwHead: 'tape', standoffHeightMm: 18 },
+      { screwHead: 'tape', tapeWidthMm: 30, tapeLengthMm: 36, standoffHeightMm: 24 },
+      { screwHead: 'none' },
+    ];
+    /** The board, or undefined where the settings refuse it. */
+    const builtOrRefused = (type: typeof SOLID | typeof LIGHTENED | typeof SKELETON, given: object) => {
+      try {
+        return board(type, given);
+      } catch (error) {
+        if (!(error instanceof SettingsProblem)) throw error;
+        return undefined;
       }
+    };
+    const cases = [SOLID, LIGHTENED, SKELETON].flatMap((type) =>
+      sizes.flatMap((size) => mountings.map((mounting) => ({ type, given: { ...size, ...mounting } }))),
+    );
+    for (const { type, given } of cases) {
+      const built = builtOrRefused(type, given);
+      if (built === undefined) {
+        refused++;
+        continue;
+      }
+      const mesh = meshOf(built);
+      expect(edgesNotOnTwoFacets(mesh), `${type.id} ${JSON.stringify(given)}`).toBe(0);
+      expect(degenerateFacets(mesh), `${type.id} ${JSON.stringify(given)}`).toBe(0);
+      checked++;
     }
     // the skeleton refuses one: between the slots, a 5 mm screw's keyhole standoffs leave pockets beside them too
     // small for its taper, as it did before D411
