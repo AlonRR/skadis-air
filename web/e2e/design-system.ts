@@ -1,7 +1,7 @@
 // What the browser tests read to hold the page to the shared design system (D111), after its own
 // scripts/check-previews.py: the fonts Chromium really drew with, the page's width on a phone, and
 // the theme's colours. Not a test file itself: the specs import it.
-import type { Locator, Page } from '@playwright/test';
+import type { CDPSession, Locator, Page } from '@playwright/test';
 
 /** The one family the design system draws every glyph in. */
 export const UI_FONT = 'FiraCode Nerd Font';
@@ -28,6 +28,16 @@ export const settle = (page: Page): Promise<string[]> =>
     return failed.filter((f) => f !== '');
   });
 
+/** What Chromium drew one element in, other than the UI font, as `<name> in family` added to `found`. */
+async function noteFallbacks(cdp: CDPSession, found: Set<string>, nodeId: number, name: string): Promise<void> {
+  try {
+    const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+    for (const f of fonts) if (f.familyName !== UI_FONT) found.add(`<${name}> in ${f.familyName}`);
+  } catch {
+    // not drawn at all, such as a hidden element
+  }
+}
+
 /** Every element drawn, in part, in a family other than the UI font, as Chromium reports it. */
 export async function fontFallbacks(page: Page): Promise<string[]> {
   const cdp = await page.context().newCDPSession(page);
@@ -39,12 +49,7 @@ export async function fontFallbacks(page: Page): Promise<string[]> {
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     if (node.nodeType === 1) {
       const name = node.localName !== '' ? node.localName : (node.pseudoType ?? '?');
-      try {
-        const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId: node.nodeId });
-        for (const f of fonts) if (f.familyName !== UI_FONT) found.add(`<${name}> in ${f.familyName}`);
-      } catch {
-        // not drawn at all, such as a hidden element
-      }
+      await noteFallbacks(cdp, found, node.nodeId, name);
       stack.push(...(node.pseudoElements ?? []));
     }
     stack.push(...(node.children ?? []));
