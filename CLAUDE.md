@@ -156,6 +156,7 @@ bash tests/test-yamllint.sh       # .yamllint.yaml passes this repo's YAML, refu
 bash tests/test-workflow.sh       # the CI and Pages workflows against the kit's first-run bugs, their rules and actionlint, with controls
 bash tests/test-latest-release.sh # the release the page is built from: the highest vX.Y.Z on main (A291), with controls
 bash tests/test-trial-standoffs.sh  # the trial standoffs: dots in the board face, none in the bed face, bed contact (C465), with controls
+bash tests/test-physics-run-one.sh   # the solver run's run_one with the solver faked: what it decides, returns and writes (PHYSICS_RUN_PY=<copy> runs it on a seeded mutant)
 pre-commit run --all-files        # the hooks; run by hand before EVERY commit (see below)
 uvx --from "reuse[charset-normalizer]" reuse lint   # every file has a licence and a copyright notice
 ```
