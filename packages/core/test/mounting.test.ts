@@ -534,20 +534,24 @@ describe('the corner slots stay whole (D131)', () => {
 
   it('at every screw size and head, with the corner square or rounded 20 mm', () => {
     let checked = 0;
-    for (const sides of [ALL_OPEN, CLOSED]) {
-      for (const cornerRadiusMm of [0, 20]) {
-        for (const screwMm of [3, 3.5, 4, 4.5, 5]) {
-          for (const screwHead of ['countersunk', 'round', 'keyhole'] as const) {
-            const given = { columns: 2, rows: 2, sides, cornerRadiusMm, thicknessMm: 6 };
-            // what is left is rounding where two cuts meet: 1e-7 mm³ measured
-            const standoffHeightMm = screwHead === 'keyhole' ? 20 : 0; // keyholes stand off the wall (D190)
-            expect(takenFromSlots(given, { screwHead, screwMm, lockScrews: true, standoffHeightMm }, 0.5)).toBeLessThan(
-              1e-6,
-            );
-            checked++;
-          }
-        }
-      }
+    const cases = [ALL_OPEN, CLOSED].flatMap((sides) =>
+      [0, 20].flatMap((cornerRadiusMm) =>
+        [3, 3.5, 4, 4.5, 5].flatMap((screwMm) =>
+          (['countersunk', 'round', 'keyhole'] as const).map((screwHead) => ({
+            sides,
+            cornerRadiusMm,
+            screwMm,
+            screwHead,
+          })),
+        ),
+      ),
+    );
+    for (const { sides, cornerRadiusMm, screwMm, screwHead } of cases) {
+      const given = { columns: 2, rows: 2, sides, cornerRadiusMm, thicknessMm: 6 };
+      // what is left is rounding where two cuts meet: 1e-7 mm³ measured
+      const standoffHeightMm = screwHead === 'keyhole' ? 20 : 0; // keyholes stand off the wall (D190)
+      expect(takenFromSlots(given, { screwHead, screwMm, lockScrews: true, standoffHeightMm }, 0.5)).toBeLessThan(1e-6);
+      checked++;
     }
     expect(checked).toBe(60);
   }, 60_000); // 60 boards, about 15 s on a busy machine
@@ -630,50 +634,50 @@ describe('between the slots (D289, D371)', () => {
 
   it('puts each at least 10 mm in from both edges and 8.5 mm clear, at its usual place where that is clear', () => {
     let [kept, moved] = [0, 0];
-    for (const seams of ['through', 'between'] as const) {
-      for (const sides of everySides) {
-        for (const [columns, rows] of [
-          [2, 2],
-          [3, 2],
-          [2, 4],
-          [4, 3],
-        ] as const) {
-          for (const slotClearanceMm of [-0.5, 0.2, 1]) {
-            const board: Placed = { columns, rows, sides, seams, slotClearanceMm };
-            const e = boardExtent(columns, rows, sides, seams);
-            const places = screwPlaces(board);
-            const usual = usualOf(board);
-            expect(places).toHaveLength(4);
-            places.forEach((p, k) => {
-              const where = `${seams} ${JSON.stringify(sides)} ${columns}x${rows} ${slotClearanceMm}: corner ${k}`;
-              expect(Math.min(p[0] - e.x0, e.x1 - p[0], p[1] - e.y0, e.y1 - p[1]), where).toBeGreaterThanOrEqual(10);
-              expect(roomAt(board, p), where).toBeGreaterThanOrEqual(leastRoom(slotClearanceMm) - 1e-9);
-              if (slotClearanceMm === 0.2) expect(roomAt(board, p), where).toBeGreaterThanOrEqual(8.5);
-              const clear = roomAt(board, usual[k] ?? [0, 0]) >= leastRoom(slotClearanceMm) - 1e-9;
-              // through the slots, every usual place is clear, at every clearance
-              if (seams === 'through') expect(clear, where).toBe(true);
-              if (clear) {
-                expect(p, where).toEqual(usual[k]);
-                kept++;
-              } else {
-                // the nearest: no place on the 0.5 mm grid in from the usual one, nearer it and clear, was passed over
-                const [ux, uy] = usual[k] ?? [0, 0];
-                const d = Math.hypot(p[0] - ux, p[1] - uy);
-                const [sx, sy] = [k % 2 === 0 ? 1 : -1, k < 2 ? 1 : -1];
-                for (let i = 0; 0.5 * i < d; i++) {
-                  for (let j = 0; 0.5 * Math.hypot(i, j) < d - 1e-9; j++) {
-                    const q: [number, number] = [ux + 0.5 * sx * i, uy + 0.5 * sy * j];
-                    expect(roomAt(board, q) >= leastRoom(slotClearanceMm) - 1e-9, `${where} ${q.join(',')}`).toBe(
-                      false,
-                    );
-                  }
-                }
-                moved++;
-              }
-            });
+    const sizes = [
+      [2, 2],
+      [3, 2],
+      [2, 4],
+      [4, 3],
+    ] as const;
+    const cases = (['through', 'between'] as const).flatMap((seams) =>
+      everySides.flatMap((sides) =>
+        sizes.flatMap(([columns, rows]) =>
+          [-0.5, 0.2, 1].map((slotClearanceMm) => ({ seams, sides, columns, rows, slotClearanceMm })),
+        ),
+      ),
+    );
+    for (const { seams, sides, columns, rows, slotClearanceMm } of cases) {
+      const board: Placed = { columns, rows, sides, seams, slotClearanceMm };
+      const e = boardExtent(columns, rows, sides, seams);
+      const places = screwPlaces(board);
+      const usual = usualOf(board);
+      expect(places).toHaveLength(4);
+      places.forEach((p, k) => {
+        const where = `${seams} ${JSON.stringify(sides)} ${columns}x${rows} ${slotClearanceMm}: corner ${k}`;
+        expect(Math.min(p[0] - e.x0, e.x1 - p[0], p[1] - e.y0, e.y1 - p[1]), where).toBeGreaterThanOrEqual(10);
+        expect(roomAt(board, p), where).toBeGreaterThanOrEqual(leastRoom(slotClearanceMm) - 1e-9);
+        if (slotClearanceMm === 0.2) expect(roomAt(board, p), where).toBeGreaterThanOrEqual(8.5);
+        const clear = roomAt(board, usual[k] ?? [0, 0]) >= leastRoom(slotClearanceMm) - 1e-9;
+        // through the slots, every usual place is clear, at every clearance
+        if (seams === 'through') expect(clear, where).toBe(true);
+        if (clear) {
+          expect(p, where).toEqual(usual[k]);
+          kept++;
+        } else {
+          // the nearest: no place on the 0.5 mm grid in from the usual one, nearer it and clear, was passed over
+          const [ux, uy] = usual[k] ?? [0, 0];
+          const d = Math.hypot(p[0] - ux, p[1] - uy);
+          const [sx, sy] = [k % 2 === 0 ? 1 : -1, k < 2 ? 1 : -1];
+          for (let i = 0; 0.5 * i < d; i++) {
+            for (let j = 0; 0.5 * Math.hypot(i, j) < d - 1e-9; j++) {
+              const q: [number, number] = [ux + 0.5 * sx * i, uy + 0.5 * sy * j];
+              expect(roomAt(board, q) >= leastRoom(slotClearanceMm) - 1e-9, `${where} ${q.join(',')}`).toBe(false);
+            }
           }
+          moved++;
         }
-      }
+      });
     }
     // 2 seams x 16 sides x 4 sizes x 3 clearances x 4 corners = 1536 corners, of which some move between the slots
     expect(kept + moved).toBe(1536);
@@ -767,22 +771,23 @@ describe('between the slots (D289, D371)', () => {
   });
 
   it('leaves keyholes and lock screws behind their slots, and no hole at a corner screw place', () => {
-    for (const seams of ['through', 'between'] as const) {
-      // all open, all closed, and each side closed alone: 6 of the 16 choices, as each build takes a while
-      for (const sides of [0, 15, 1, 2, 4, 8].map((m) => everySides[m] ?? ALL_OPEN)) {
-        const board = { columns: 3, rows: 3, sides, seams };
-        for (const mounting of [
-          { screwHead: 'keyhole', lockScrews: false },
-          { screwHead: 'keyhole', lockScrews: true },
-          { screwHead: 'lock', lockScrews: false },
-        ] as const) {
-          const solid = mounted(board, { ...mounting, standoffHeightMm: 15 });
-          const holes = roundHoles(keep(solid.slice(2.5)));
-          for (const [x, y] of screwPlaces(board)) {
-            const near = holes.filter((h) => Math.hypot(h.x - x, h.y - y) < 3);
-            expect(near, `${seams} ${JSON.stringify(sides)} ${mounting.screwHead}`).toEqual([]);
-          }
-        }
+    // all open, all closed, and each side closed alone: 6 of the 16 choices, as each build takes a while
+    const sidesChosen = [0, 15, 1, 2, 4, 8].map((m) => everySides[m] ?? ALL_OPEN);
+    const mountings = [
+      { screwHead: 'keyhole', lockScrews: false },
+      { screwHead: 'keyhole', lockScrews: true },
+      { screwHead: 'lock', lockScrews: false },
+    ] as const;
+    const cases = (['through', 'between'] as const).flatMap((seams) =>
+      sidesChosen.flatMap((sides) => mountings.map((mounting) => ({ seams, sides, mounting }))),
+    );
+    for (const { seams, sides, mounting } of cases) {
+      const board = { columns: 3, rows: 3, sides, seams };
+      const solid = mounted(board, { ...mounting, standoffHeightMm: 15 });
+      const holes = roundHoles(keep(solid.slice(2.5)));
+      for (const [x, y] of screwPlaces(board)) {
+        const near = holes.filter((h) => Math.hypot(h.x - x, h.y - y) < 3);
+        expect(near, `${seams} ${JSON.stringify(sides)} ${mounting.screwHead}`).toEqual([]);
       }
     }
   }, 60_000); // 36 boards, 19 s on a busy machine
