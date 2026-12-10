@@ -236,6 +236,131 @@ def mesh_with_retries(stl: str, size: float, refine: list, volume: float):
 # --- one run ----------------------------------------------------------------------------------------------------
 
 
+def refine_balls(version: str, part: str, case_id: str, case: dict, level: int, fine: float) -> list:
+    """The balls the mesh is finer in: the case's own, and at level 3 one round each of level 2's peaks."""
+    import fe
+
+    refine = [fe.Refine(tuple(r["centre"]), r["radius"], fine) for r in case.get("refine", [])]
+    if level == 3:
+        refine += [fe.Refine(tuple(c), LEVEL3_RADIUS, LEVEL3_SIZE) for c in level3_spots(version, part, case_id)]
+    return refine
+
+
+def held_facets(part: str, case_id: str, case: dict, cen: np.ndarray, nrm: np.ndarray, area: np.ndarray):
+    """Which boundary facets the case holds, and the area held under each label."""
+    mask = np.zeros(len(cen), dtype=bool)
+    areas: dict = {}
+    for sel in case["fixed"]:
+        m = select(sel, cen, nrm)
+        areas[sel["label"]] = round(areas.get(sel["label"], 0) + float(area[m].sum()), 3)
+        if not m.any():
+            raise ValueError(f"{part}/{case_id}: nothing selected for {sel['label']}")
+        mask |= m
+    return mask, areas
+
+
+class Applied:
+    """What the case's loads add up to: the load vector, the force and moment applied, the probes and the log."""
+
+    def __init__(self, model, bf: np.ndarray, cen: np.ndarray, nrm: np.ndarray, area: np.ndarray) -> None:
+        self.model, self.bf, self.cen, self.nrm, self.area = model, bf, cen, nrm, area
+        self.f = np.zeros(model.ndof)
+        self.applied = np.zeros(3)
+        self.moment = np.zeros(3)
+        self.log: list = []
+        self.probes: list = []
+        self.loaded = np.zeros(len(bf), dtype=bool)
+
+    def hook(self, h: dict) -> None:
+        hp = hook_patches(h, self.cen, self.nrm, self.area)
+        pieces = [
+            ("bearing", np.array([0, -h["force"], 0])),
+            ("back", np.array([0, 0, hp["R"]])),
+            ("front", np.array([0, 0, -hp["R"]])),
+        ]
+        for name, force in pieces:
+            m = hp["patches"][name][0]
+            self.loaded |= m
+            self.f += self.model.traction_load(self.bf[m], force)
+            self.applied += force
+            c = (self.cen[m] * self.area[m, None]).sum(axis=0) / self.area[m].sum()
+            self.moment += np.cross(c, force)
+        self.probes.append(self.model.facet_nodes(self.bf[hp["patches"]["bearing"][0]]))
+        self.log.append(
+            {
+                "hook": h["slot"],
+                "W": h["force"],
+                "R": round(hp["R"], 4),
+                "arm": round(hp["arm"], 3),
+                "areas": {n: round(v[1], 3) for n, v in hp["patches"].items()},
+            }
+        )
+
+    def selected(self, part: str, case_id: str, load: dict) -> None:
+        m = select(load["select"], self.cen, self.nrm)
+        if not m.any():
+            raise ValueError(f"{part}/{case_id}: nothing selected for {load['label']}")
+        force = np.array(load["force"], dtype=float)
+        self.loaded |= m
+        self.f += self.model.traction_load(self.bf[m], force)
+        self.applied += force
+        self.probes.append(self.model.facet_nodes(self.bf[m]))
+        self.log.append({"label": load["label"], "force": load["force"], "area": round(float(self.area[m].sum()), 3)})
+
+    def add(self, part: str, case_id: str, load: dict) -> None:
+        if "hook" in load:
+            self.hook(load["hook"])
+        else:
+            self.selected(part, case_id, load)
+
+
+def peak(model, dist, dload, values, sign: float = 1.0, beyond: float = EXCLUDE_MM, region: str = "all") -> dict:
+    """The largest of `values` (times `sign`) at an element corner past `beyond` mm from the held faces, and in
+    `region` ("member": past the load's contact, "contact": within it), with where it is."""
+    ok = dist > beyond
+    if region == "member":
+        ok &= dload > CONTACT_MM
+    elif region == "contact":
+        ok &= dload <= CONTACT_MM
+    if not ok.any():
+        return {"value": None, "at": None}
+    v = np.where(ok, sign * values, -np.inf)
+    e, corner = np.unravel_index(np.argmax(v), v.shape)
+    where = model.mesh.p[:, model.mesh.t[corner, e]]
+    return {"value": float(sign * v[e, corner]), "at": [round(float(c), 2) for c in where]}
+
+
+def hot_spots(model, dist, values, n: int = 6, apart: float = 4.0) -> list:
+    """The highest values at up to n places at least `apart` mm from each other: the part's weak spots."""
+    v = np.where(dist > EXCLUDE_MM, values, -np.inf).ravel()
+    order = np.argsort(v)[::-1][:20000]
+    found: list = []
+    for k in order:
+        e, corner = np.unravel_index(k, values.shape)
+        at = model.mesh.p[:, model.mesh.t[corner, e]]
+        if all(np.linalg.norm(at - np.array(f["at"])) >= apart for f in found):
+            found.append({"value": float(v[k]), "at": [round(float(c), 2) for c in at]})
+            if len(found) == n:
+                break
+    return found
+
+
+def stress_peaks(model, dist, dload, vm, sn, tau) -> dict:
+    return {
+        "vm": peak(model, dist, dload, vm),
+        "vm2": peak(model, dist, dload, vm, beyond=2.0),
+        "vmSpots": hot_spots(model, dist, vm),
+        "vmMember": peak(model, dist, dload, vm, region="member"),
+        "vmContact": peak(model, dist, dload, vm, region="contact"),
+        "snMember": peak(model, dist, dload, sn, region="member"),
+        "tauMember": peak(model, dist, dload, tau, region="member"),
+        "vmRaw": float(vm.max()),
+        "sn": peak(model, dist, dload, sn),
+        "snCompression": peak(model, dist, dload, sn, -1.0),
+        "tau": peak(model, dist, dload, tau),
+    }
+
+
 def run_one(version: str, part: str, case_id: str, level: int) -> dict:
     import fe
 
@@ -244,9 +369,7 @@ def run_one(version: str, part: str, case_id: str, level: int) -> dict:
     levels = LEVELS_WHOLE if case.get("mesh") == "whole-160" else LEVELS
     size, fine = levels[meta["type"]][min(level, 2)]
     timer = fe.Timer()
-    refine = [fe.Refine(tuple(r["centre"]), r["radius"], fine) for r in case.get("refine", [])]
-    if level == 3:
-        refine += [fe.Refine(tuple(c), LEVEL3_RADIUS, LEVEL3_SIZE) for c in level3_spots(version, part, case_id)]
+    refine = refine_balls(version, part, case_id, case, level, fine)
     points, tets, attempt = mesh_with_retries(str(PARTS / version / f"{part}.stl"), size, refine, meta["volume"])
     points, tets, slivers = fe.drop_slivers(points, tets)
     timer.mark("mesh")
@@ -256,58 +379,13 @@ def run_one(version: str, part: str, case_id: str, level: int) -> dict:
     timer.mark("assemble")
     bf, cen, nrm, area = model.boundary()
 
-    fixed_mask = np.zeros(len(bf), dtype=bool)
-    fixed_areas = {}
-    for sel in case["fixed"]:
-        m = select(sel, cen, nrm)
-        fixed_areas[sel["label"]] = round(fixed_areas.get(sel["label"], 0) + float(area[m].sum()), 3)
-        if not m.any():
-            raise ValueError(f"{part}/{case_id}: nothing selected for {sel['label']}")
-        fixed_mask |= m
+    fixed_mask, fixed_areas = held_facets(part, case_id, case, cen, nrm, area)
     fixed_nodes = model.facet_nodes(bf[fixed_mask])
 
-    f = np.zeros(model.ndof)
-    applied = np.zeros(3)
-    moment = np.zeros(3)
-    loads_log = []
-    probes = []
-    loaded = np.zeros(len(bf), dtype=bool)
+    loads = Applied(model, bf, cen, nrm, area)
     for load in case["loads"]:
-        if "hook" in load:
-            h = load["hook"]
-            hp = hook_patches(h, cen, nrm, area)
-            pieces = [
-                ("bearing", np.array([0, -h["force"], 0])),
-                ("back", np.array([0, 0, hp["R"]])),
-                ("front", np.array([0, 0, -hp["R"]])),
-            ]
-            for name, force in pieces:
-                m = hp["patches"][name][0]
-                loaded |= m
-                f += model.traction_load(bf[m], force)
-                applied += force
-                c = (cen[m] * area[m, None]).sum(axis=0) / area[m].sum()
-                moment += np.cross(c, force)
-            probes.append(model.facet_nodes(bf[hp["patches"]["bearing"][0]]))
-            loads_log.append(
-                {
-                    "hook": h["slot"],
-                    "W": h["force"],
-                    "R": round(hp["R"], 4),
-                    "arm": round(hp["arm"], 3),
-                    "areas": {n: round(v[1], 3) for n, v in hp["patches"].items()},
-                }
-            )
-        else:
-            m = select(load["select"], cen, nrm)
-            if not m.any():
-                raise ValueError(f"{part}/{case_id}: nothing selected for {load['label']}")
-            force = np.array(load["force"], dtype=float)
-            loaded |= m
-            f += model.traction_load(bf[m], force)
-            applied += force
-            probes.append(model.facet_nodes(bf[m]))
-            loads_log.append({"label": load["label"], "force": load["force"], "area": round(float(area[m].sum()), 3)})
+        loads.add(part, case_id, load)
+    f, applied, loaded = loads.f, loads.applied, loads.loaded
     # nothing applied on a fixed node is lost: the load vector's sum is the applied force
     assert np.allclose(f.reshape(-1, 3).sum(axis=0), applied, atol=1e-9 * max(1, np.abs(applied).max()))
     timer.mark("loads")
@@ -340,37 +418,10 @@ def run_one(version: str, part: str, case_id: str, level: int) -> dict:
     save_surface(version, part, case_id, level, model, vm, bf, fixed_mask, loaded)
     timer.mark("stress")
 
-    def peak(values: np.ndarray, sign: float = 1.0, beyond: float = EXCLUDE_MM, region: str = "all") -> dict:
-        ok = dist > beyond
-        if region == "member":
-            ok &= dload > CONTACT_MM
-        elif region == "contact":
-            ok &= dload <= CONTACT_MM
-        if not ok.any():
-            return {"value": None, "at": None}
-        v = np.where(ok, sign * values, -np.inf)
-        e, corner = np.unravel_index(np.argmax(v), v.shape)
-        where = model.mesh.p[:, model.mesh.t[corner, e]]
-        return {"value": float(sign * v[e, corner]), "at": [round(float(c), 2) for c in where]}
-
-    def hot_spots(values: np.ndarray, n: int = 6, apart: float = 4.0) -> list:
-        """The highest values at up to n places at least `apart` mm from each other: the part's weak spots."""
-        v = np.where(dist > EXCLUDE_MM, values, -np.inf).ravel()
-        order = np.argsort(v)[::-1][:20000]
-        found: list = []
-        for k in order:
-            e, corner = np.unravel_index(k, values.shape)
-            at = model.mesh.p[:, model.mesh.t[corner, e]]
-            if all(np.linalg.norm(at - np.array(f["at"])) >= apart for f in found):
-                found.append({"value": float(v[k]), "at": [round(float(c), 2) for c in at]})
-                if len(found) == n:
-                    break
-        return found
-
     disp = u.reshape(-1, 3)
     mag = np.linalg.norm(disp, axis=1)
     worst = int(np.argmax(mag))
-    probe = [float(np.linalg.norm(disp[p], axis=1).mean()) for p in probes]
+    probe = [float(np.linalg.norm(disp[p], axis=1).mean()) for p in loads.probes]
     return {
         "version": version,
         "part": part,
@@ -388,23 +439,13 @@ def run_one(version: str, part: str, case_id: str, level: int) -> dict:
         "volumeManifold": round(meta["volume"], 2),
         "volumeErr": round(volume / meta["volume"] - 1, 5),
         "fixedAreas": fixed_areas,
-        "loads": loads_log,
+        "loads": loads.log,
         "applied": applied.round(6).tolist(),
-        "appliedMoment": moment.round(5).tolist(),
+        "appliedMoment": loads.moment.round(5).tolist(),
         "balance": balance,
         "excludedCorners": int((dist <= EXCLUDE_MM).sum()),
         "elements": int(vm.shape[0]),
-        "vm": peak(vm),
-        "vm2": peak(vm, beyond=2.0),
-        "vmSpots": hot_spots(vm),
-        "vmMember": peak(vm, region="member"),
-        "vmContact": peak(vm, region="contact"),
-        "snMember": peak(sn, region="member"),
-        "tauMember": peak(tau, region="member"),
-        "vmRaw": float(vm.max()),
-        "sn": peak(sn),
-        "snCompression": peak(sn, -1.0),
-        "tau": peak(tau),
+        **stress_peaks(model, dist, dload, vm, sn, tau),
         "umax": {"value": float(mag[worst]), "at": [round(float(c), 2) for c in model.nodes[:, worst]]},
         "uLoad": probe,
         "E": E_REF,
